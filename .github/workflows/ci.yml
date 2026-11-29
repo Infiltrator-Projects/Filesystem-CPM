@@ -72,6 +72,24 @@ jobs:
           cpmcp -f pcw720-native build/native720.img 0:large.bin build/restored720.bin
           rm diskdefs
           cmp build/expected720.bin build/restored720.bin
+          build/test_cpm ./build/CPM.so build/skew.img build/skew-expected.bin --raw --skew
+          cat > diskdefs <<'EOF'
+          diskdef native-skew
+            seclen 128
+            tracks 80
+            sectrk 26
+            blocksize 1024
+            maxdir 64
+            skew 6
+            boottrk 2
+            offset 512
+            os 2.2
+          end
+          EOF
+          fsck.cpm -n -f native-skew build/skew.img
+          cpmcp -f native-skew build/skew.img 20:raw.bin build/skew-restored.bin
+          cmp build/skew-expected.bin build/skew-restored.bin
+          rm diskdefs
       - name: Sanitizer qualification
         run: |
           make clean
