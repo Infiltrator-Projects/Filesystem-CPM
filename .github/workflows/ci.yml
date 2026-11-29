@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-name: CPM Common V2 offline reader qualification
+name: CPM Common V2 native provider qualification
 on:
   push:
     branches: [main]
@@ -45,6 +45,12 @@ jobs:
           build/test_cpm ./build/CPM.so build/foreign.img build/proof.bin
           build/test_cpm ./build/freestanding/CPM.so build/foreign.img build/proof.bin
           sha256sum -c build/before
+          build/test_cpm ./build/CPM.so build/native.img
+          fsck.cpm -n -f pcw build/native.img
+          cpmcp -f pcw build/native.img 0:proof.bin build/native-proof.bin
+          cpmcp -f pcw build/native.img 3:note.txt build/native-note.txt
+          cmp build/note.txt build/native-note.txt
+          build/test_cpm ./build/freestanding/CPM.so build/native.img build/native-proof.bin
       - name: Sanitizer qualification
         run: |
           make clean
@@ -111,4 +117,4 @@ jobs:
           test ! -e "/$pdf"
           test ! -e "/$so"
           test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$GITHUB_SHA"
-          gh release create "v$version" --target "$GITHUB_SHA" --title "CPM v$version" --notes "Native bounded CP/M Plus read-only PCW180 provider for explicitly JCE-marked linear images. Exact-revision independent populated media and native package tests passed. Unmarked raw, alternate geometry, sparse records, password handling, mutation and physical BOOT not qualified." "dist/$deb" "$run"
+          gh release create "v$version" --target "$GITHUB_SHA" --title "CPM v$version" --notes "Native bounded CP/M Plus PCW180 provider with native formatting, file mutation, sparse records, allocation and defragmentation. Independent cpmtools and exact-revision tests passed. Alternate geometry, password/timestamp mutation and physical BOOT not qualified." "dist/$deb" "$run"

@@ -60,6 +60,8 @@ int main(int argc,char **argv){
  const IfsFsVolumeOpsV2*vol=(const void*)ifs_fs_group_v2(a,IFS_FS_GROUP_VOLUME);
  const IfsFsAllocationOpsV2*alloc=(const void*)ifs_fs_group_v2(a,IFS_FS_GROUP_ALLOCATION);
  assert(vol&&vol->check&&alloc&&alloc->map);
+ const IfsFsDefragOpsV2*defrag=(const void*)ifs_fs_group_v2(a,IFS_FS_GROUP_DEFRAG);
+ assert(defrag&&defrag->map);
  int hosted=(a->runtime_profiles&IFS_FS_PROFILE_HOSTED)!=0;
  assert(!!core->write==hosted&&!!vol->format==hosted);
  struct context c={.fd=-1};
@@ -108,6 +110,19 @@ int main(int argc,char **argv){
     fixture();image[0x2b]=0;expect(core,&h,&c,IFS_FS_NOT_FOUND);
     fixture();image[128+4]=9;expect(core,&h,&c,IFS_FS_UNSUPPORTED);
     if(hosted){
+      fixture();
+      h.capabilities=IFS_FS_HOST_EXCLUSIVE|IFS_FS_HOST_DURABLE;h.write_at=wr;h.flush=flush;
+      assert(core->mount(&h,&v,&info)==0&&v);
+      IfsFsExtentV2 extents[20];uint32_t extent_count;
+      assert(defrag->map(v,"/00/PROOF.BIN",0,extents,20,&extent_count)==0&&extent_count>1);
+      void *plan=NULL;uint64_t moved=0;
+      assert(defrag->plan(v,"/00/PROOF.BIN",0,&plan)==0&&plan);
+      assert(defrag->execute(v,plan,&moved)==0&&moved==LENGTH);
+      assert(defrag->verify(v,plan)==0);
+      defrag->release_plan(v,plan);
+      assert(defrag->map(v,"/00/PROOF.BIN",0,extents,20,&extent_count)==0&&extent_count==1);
+      assert(core->read(v,"/00/PROOF.BIN",0,actual,LENGTH)==0&&!memcmp(proof,actual,LENGTH));
+      assert(core->unmount(v)==0&&!c.allocs);
       h.capabilities=IFS_FS_HOST_EXCLUSIVE|IFS_FS_HOST_DURABLE;h.write_at=wr;h.flush=flush;
       assert(vol->format(&h,1,"",0)==0);
       assert(core->mount(&h,&v,&info)==0&&v&&info.free_bytes==173u*1024u);
