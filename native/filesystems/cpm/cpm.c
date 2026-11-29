@@ -141,7 +141,15 @@ static int decode(Volume *v)
             if(d[12]&0x80u)v->special=1;
             continue;
         }
-        if(d[0]==0x21u){if(slot%4u!=3u)return IFS_FS_CORRUPT;v->dated=1;continue;}
+        if(d[0]==0x21u){
+            if(slot%4u!=3u)return IFS_FS_CORRUPT;
+            /* Password protection is stored per preceding entry. The
+             * ABI has no credential callback, so reject protected data
+             * instead of bypassing native access controls. */
+            for(unsigned j=0;j<3;j++)if((d[9u+10u*j]&0xe0u)&&v->dir[(slot-3u+j)*32u]<16u)
+                return IFS_FS_UNSUPPORTED;
+            v->dated=1;continue;
+        }
         /* Password records and high user IDs have different semantics;
          * refusing the volume avoids exposing password-protected files. */
         if(d[0]>15u)return IFS_FS_UNSUPPORTED;
@@ -722,6 +730,7 @@ static int execute_plan(void *volume,void *plan,uint64_t *moved)
     if(p->done)return IFS_FS_OK;
     unsigned u;File *f;rc=resolve(v,p->path,&u,&f);if(rc)return rc;
     if(!f||f->size!=p->size)return IFS_FS_CORRUPT;
+    if(protected_file(v,f))return IFS_FS_ACCESS;
     uint8_t dir[sizeof(v->dir)],data[MAX_BLOCK];copy(dir,v->dir,sizeof(dir));
     for(unsigned i=0;i<p->blocks;i++){
         unsigned b=p->start+i;if(b>=v->g.blocks||v->allocated[b])return IFS_FS_BUSY;
@@ -812,7 +821,7 @@ static int set_volume_label(void *volume,const char *label)
     if(slot==v->g.slots)for(slot=0;slot<v->g.slots&&dir[slot*32]!=0xe5;slot++){}
     if(slot==v->g.slots)return IFS_FS_NO_SPACE;
     uint8_t *d=dir+slot*32;
-    if(!v->label_slot){zero(d,32);d[0]=0x20;}
+    if(!v->label_slot){zero(d,32);d[0]=0x20;d[12]=16u;}
     for(unsigned i=0;i<11;i++)d[i+1]=(uint8_t)(i<n?upper(label[i]):' ');
     if(n)d[12]|=1u;else d[12]&=(uint8_t)~1u;
     return publish(v,dir);
