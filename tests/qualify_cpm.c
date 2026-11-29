@@ -1,0 +1,300 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later
+ * Independent CP/M acceptance harness. Only the public ABI is called;
+ * the linear-media oracle decodes directory records directly, and the
+ * companion exchange script uses cpmtools as a separate implementation.
+ */
+#define _POSIX_C_SOURCE 200809L
+#include <infiltratr/filesystem_module_v2.h>
+#include <assert.h>
+#include <dlfcn.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdint.h>
+
+#define SMALL 184320u
+#define LARGE 737280u
+#define FILES 6u
+#define LIMIT 22000u
+#define OK(x) do {int status_=(x);if(status_!=IFS_FS_OK){fprintf(stderr,"%s:%d: %s returned %d\n",__FILE__,__LINE__,#x,status_);abort();}}while(0)
+typedef struct {
+    uint8_t *bytes;
+    unsigned size,sector,reads,writes,events,fail,live,peak;
+    const char *definition,*secret;
+} Medium;
+static const IfsFsCoreOpsV2 *core;
+static const IfsFsVolumeOpsV2 *vol;
+static const IfsFsMetadataOpsV2 *meta;
+static const IfsFsAllocationOpsV2 *alloc;
+static const IfsFsDefragOpsV2 *defrag;
+static int hosted;
+static int read_at(void *ctx,uint64_t off,void *out,uint32_t n)
+{
+    Medium *m=ctx;assert(n&&n<=4096&&off%m->sector==0&&n%m->sector==0&&off<=m->size&&n<=m->size-off);
+    ++m->reads;memcpy(out,m->bytes+off,n);return 0;
+}
+static int write_at(void *ctx,uint64_t off,const void *in,uint32_t n)
+{
+    Medium *m=ctx;assert(n&&n<=4096&&off%m->sector==0&&n%m->sector==0&&off<=m->size&&n<=m->size-off);
+    if(++m->events==m->fail)return -1;
+    ++m->writes;memcpy(m->bytes+off,in,n);return 0;
+}
+static int flush(void *ctx){Medium *m=ctx;return ++m->events==m->fail?-1:0;}
+static void *allocate(void *ctx,size_t n)
+{
+    Medium *m=ctx;void *p=malloc(n);if(p){++m->live;if(n>m->peak)m->peak=(unsigned)n;}return p;
+}
+static void release(void *ctx,void *p){Medium *m=ctx;assert(p&&m->live);--m->live;free(p);}
+static int credential(void *ctx,const char *format,const char *scope,uint32_t purpose,void *out,uint32_t cap,uint32_t *n)
+{
+    Medium *m=ctx;assert(!strcmp(format,"cpm")&&scope[0]=='/'&&(purpose==IFS_FS_CREDENTIAL_AUTH||purpose==IFS_FS_CREDENTIAL_NEW));
+    if(!m->secret||strlen(m->secret)>cap)return -1;
+    *n=(uint32_t)strlen(m->secret);memcpy(out,m->secret,*n);return 0;
+}
+static Medium media(unsigned size,unsigned sector,const char *def)
+{
+    Medium m={.bytes=calloc(1,size),.size=size,.sector=sector,.definition=def};assert(m.bytes);return m;
+}
+static IfsFsHostRuntimeV2 runtime(Medium *m,int ro)
+{
+    IfsFsHostRuntimeV2 h={.abi_version=2,.structure_bytes=sizeof h,.capabilities=IFS_FS_HOST_EXCLUSIVE|
+        (ro?IFS_FS_HOST_READ_ONLY:IFS_FS_HOST_DURABLE),.volume_bytes=m->size,.logical_sector_bytes=m->sector,
+        .physical_sector_bytes=m->sector,.maximum_transfer_bytes=4096,.context=m,.read_at=read_at,
+        .write_at=ro?NULL:write_at,.flush=ro?NULL:flush,.allocate=allocate,.release=release,.credential=credential};
+    if(m->definition){h.options_format_id="cpm";h.options_data=m->definition;h.options_bytes=(uint32_t)strlen(m->definition);}
+    return h;
+}
+static void *mount(IfsFsHostRuntimeV2 *h)
+{
+    void *v=NULL;IfsFsVolumeInfoV2 info={.structure_bytes=sizeof info};OK(core->mount(h,&v,&info));assert(v);return v;
+}
+static void close_media(Medium *m,void *v)
+{OK(core->unmount(v));assert(!m->live);free(m->bytes);}
+static uint32_t rng(uint32_t *s){*s=*s*1664525u+1013904223u;return *s^(*s>>16);}
+static void path(char p[24],unsigned i){snprintf(p,24,"/%02u/D%02u.DAT",i%4u,i);}
+static void pattern(uint8_t *p,unsigned n,uint32_t seed){for(unsigned i=0;i<n;i++)p[i]=(uint8_t)(rng(&seed)>>12);}
+static uint64_t length(void *v,const char *p)
+{
+    char name[32];IfsFsEntryV2 e={.structure_bytes=sizeof e,.name=name,.name_capacity=sizeof name};OK(core->stat(v,p,&e));return e.size_bytes;
+}
+static void payload(void *v,const char *p,const uint8_t *expected,unsigned n)
+{
+    assert(length(v,p)==n);uint8_t *got=malloc(n?n:1);assert(got);
+    OK(core->read(v,p,0,got,n));assert(!memcmp(got,expected,n));free(got);
+}
+static void integrity(void *v)
+{
+    uint64_t errors=99;OK(vol->check(v,0,&errors));assert(!errors);
+    OK(vol->scrub(v,0,&errors));assert(!errors);
+}
+/* Independent linear PCW180 oracle. Its constants are native disk
+ * geometry, not copied from the provider's in-memory structures. */
+static void raw_oracle(Medium *m,void *v)
+{
+    enum {BASE=4608,BLOCK=1024,SLOTS=64,COUNT=(SMALL-BASE)/BLOCK};
+    uint8_t used[COUNT];memset(used,0,sizeof used);used[0]=used[1]=1;
+    for(unsigned i=0;i<SLOTS;i++){
+        const uint8_t *d=m->bytes+BASE+i*32u;
+        if(d[0]==0xe5||d[0]>=16)continue;
+        assert(d[15]<=128);
+        for(unsigned j=16;j<32;j++)if(d[j]){
+            unsigned b=d[j];assert(b>=2&&b<COUNT&&!used[b]);used[b]=1;
+        }
+    }
+    uint64_t free_bytes=0;for(unsigned b=0;b<COUNT;b++)if(!used[b])free_bytes+=BLOCK;
+    IfsFsVolumeInfoV2 info={.structure_bytes=sizeof info};OK(vol->query(v,&info));assert(info.free_bytes==free_bytes);
+    uint64_t at=0;unsigned pages=0;
+    while(at<m->size){
+        IfsFsAllocationRangeV2 page[5];uint32_t count=0;OK(alloc->map(v,at,page,1+pages++%5,&count));assert(count);
+        for(unsigned i=0;i<count;i++){
+            assert(page[i].physical_offset==at&&page[i].length&&page[i].length<=m->size-at);
+            uint64_t end=at+page[i].length;
+            for(uint64_t pos=at;pos<end;){
+                unsigned expected=IFS_FS_SPACE_RESERVED;uint64_t next=BASE;
+                if(pos>=BASE){
+                    unsigned b=(unsigned)((pos-BASE)/BLOCK);
+                    if(b<COUNT)expected=used[b]?IFS_FS_SPACE_ALLOCATED:IFS_FS_SPACE_FREE;
+                    next=BASE+(uint64_t)(b+1)*BLOCK;
+                }
+                assert(page[i].state==expected);pos=next<end?next:end;
+            }
+            at=end;
+        }
+    }
+}
+typedef struct {unsigned present,size;uint8_t data[LIMIT];} Expected;
+static void model_run(unsigned steps,uint32_t seed,unsigned sector)
+{
+    Medium m=media(SMALL,sector,NULL);IfsFsHostRuntimeV2 h=runtime(&m,0);OK(vol->format(&h,1,NULL,0));void *v=mount(&h);
+    Expected *model=calloc(FILES,sizeof *model);assert(model);
+    for(unsigned step=0;step<steps;step++){
+        unsigned f=rng(&seed)%FILES,op=rng(&seed)%5;Expected *e=&model[f];char p[24];path(p,f);
+        if(!e->present){OK(core->create(v,p,IFS_FS_ENTRY_FILE));e->present=1;}
+        else if(op==0){OK(core->remove(v,p));memset(e,0,sizeof *e);}
+        else if(op==1){
+            unsigned n=rng(&seed)%LIMIT;OK(core->truncate(v,p,n));
+            if(n>e->size)memset(e->data+e->size,0,n-e->size);
+            e->size=n;
+        }else{
+            uint8_t b[701];unsigned n=1+rng(&seed)%sizeof b,off=rng(&seed)%(LIMIT-n);
+            pattern(b,n,rng(&seed));OK(core->write(v,p,off,b,n));
+            if(off>e->size)memset(e->data+e->size,0,off-e->size);
+            memcpy(e->data+off,b,n);if(off+n>e->size)e->size=off+n;
+        }
+        if(step%31==0){
+            for(unsigned i=0;i<FILES;i++)if(model[i].present){path(p,i);payload(v,p,model[i].data,model[i].size);}
+            raw_oracle(&m,v);
+        }
+        if(step%113==0){OK(core->unmount(v));assert(!m.live);v=mount(&h);}
+    }
+    for(unsigned i=0;i<FILES;i++)if(model[i].present){char p[24];path(p,i);payload(v,p,model[i].data,model[i].size);}
+    raw_oracle(&m,v);integrity(v);free(model);close_media(&m,v);
+    printf("PASS: %u seeded operations, %u-byte host sectors, independent bytes and allocation\n",steps,sector);
+}
+static void manual_image(Medium *m)
+{
+    const uint8_t spec[]={0,0,40,9,2,1,3,2};memcpy(m->bytes,spec,sizeof spec);memset(m->bytes+4608,0xe5,2048);
+    uint8_t *d=m->bytes+4608;memset(d,0,32);d[0]=5;memcpy(d+1,"EXTERN  BIN",11);d[13]=7;d[15]=1;d[16]=9;
+    memcpy(m->bytes+4608+9*1024,"NATIVE!",7);
+}
+static void reader(void)
+{
+    Medium m=media(SMALL,512,NULL);manual_image(&m);IfsFsHostRuntimeV2 h=runtime(&m,1);
+    uint32_t variant=0;OK(core->probe(&h,&variant));assert(variant==1&&!m.live);
+    void *v=mount(&h);payload(v,"/05/extern.bin",(const uint8_t*)"NATIVE!",7);raw_oracle(&m,v);integrity(v);
+    IfsFsExtentV2 e;uint32_t n=0;OK(defrag->map(v,"/05/EXTERN.BIN",0,&e,1,&n));
+    assert(n==1&&e.physical_offset==4608+9*1024&&e.length==7);
+    char name[16];IfsFsEntryV2 entry={.structure_bytes=sizeof entry,.name=name,.name_capacity=sizeof name};
+    for(unsigned i=0;i<16;i++){OK(core->directory_entry(v,"/",i,&entry));assert(entry.type==IFS_FS_ENTRY_DIRECTORY);}
+    assert(core->directory_entry(v,"/",16,&entry)==IFS_FS_END);
+    OK(core->directory_entry(v,"/05",0,&entry));assert(!strcmp(name,"EXTERN.BIN"));
+    assert(core->directory_entry(v,"/05",1,&entry)==IFS_FS_END);
+    if(hosted)assert(core->create(v,"/00/NO.BIN",1)==IFS_FS_ACCESS);
+    assert(!m.writes);OK(core->unmount(v));
+    /* Duplicate allocation, impossible record count and invalid geometry. */
+    uint8_t *d=m.bytes+4608;memcpy(d+32,d,32);d[33]='X';
+    assert(core->probe(&h,&variant)!=0&&!m.live);memset(d+32,0xe5,32);
+    d[15]=129;assert(core->probe(&h,&variant)!=0&&!m.live);d[15]=1;
+    m.bytes[0]=0xff;assert(core->probe(&h,&variant)!=0&&!m.live);
+    free(m.bytes);puts("PASS: hand-encoded foreign image, namespace, allocation, read-only and corruption rejection");
+}
+static const char raw22[]="diskdef test\nseclen 512\ntracks 40\nsectrk 9\nblocksize 1024\nmaxdir 64\nskew 0\nboottrk 1\nos 2.2\nend\n";
+static const char rawplus[]="diskdef test\nseclen 512\ntracks 40\nsectrk 9\nblocksize 1024\nmaxdir 64\nskew 0\nboottrk 1\nos 3\nend\n";
+static void dates_and_credentials(void)
+{
+    for(unsigned variant=7;variant<=8;variant++){
+        Medium m=media(SMALL,512,variant==7?raw22:rawplus);IfsFsHostRuntimeV2 h=runtime(&m,0);
+        OK(vol->format(&h,variant,NULL,0));void *v=mount(&h);OK(core->create(v,"/03/DATED.BIN",1));
+        OK(core->write(v,"/03/DATED.BIN",0,"abc",3));
+        const int64_t time=INT64_C(1704067200)*1000000000;
+        IfsFsMetadataV2 md={.structure_bytes=sizeof md,.mask=IFS_FS_META_SET_TIMES,.created_ns=time,.modified_ns=time+60000000000LL};
+        if(variant==7)md.accessed_ns=time;
+        OK(meta->set(v,"/03/DATED.BIN",&md));md.structure_bytes=sizeof md;OK(meta->get(v,"/03/DATED.BIN",&md));
+        assert(md.created_ns==time&&md.modified_ns==time+60000000000LL);
+        if(variant==8){
+            m.secret="ABACUS";uint8_t mode=0xe0;OK(meta->set_xattr(v,"/03/DATED.BIN","cpm.password",&mode,1,0));
+            uint32_t bytes=0;mode=0;OK(meta->get_xattr(v,"/03/DATED.BIN","cpm.password",&mode,1,&bytes));assert(mode==0xe0&&bytes==1);
+            m.secret="WRONG";char b[3];assert(core->read(v,"/03/DATED.BIN",0,b,3)==IFS_FS_ACCESS);
+            m.secret="ABACUS";payload(v,"/03/DATED.BIN",(const uint8_t*)"abc",3);
+            mode=0;OK(meta->set_xattr(v,"/03/DATED.BIN","cpm.password",&mode,1,0));
+        }
+        OK(core->rename(v,"/03/DATED.BIN","/04/MOVED.BIN"));OK(core->unmount(v));v=mount(&h);
+        payload(v,"/04/MOVED.BIN",(const uint8_t*)"abc",3);md.structure_bytes=sizeof md;OK(meta->get(v,"/04/MOVED.BIN",&md));assert(md.created_ns==time);
+        integrity(v);close_media(&m,v);
+    }
+    puts("PASS: native Plus and DateStamper time records, scoped password enforcement, rename/remount");
+}
+static void sparse_and_capacity(void)
+{
+    Medium m=media(LARGE,4096,NULL);IfsFsHostRuntimeV2 h=runtime(&m,0);OK(vol->format(&h,2,"QUALIFY",0));void *v=mount(&h);
+    uint8_t expected[52003]={0};pattern(expected,317,77);pattern(expected+51000,1003,19);
+    OK(core->create(v,"/02/SPARSE.BIN",1));OK(core->write(v,"/02/SPARSE.BIN",0,expected,317));
+    OK(core->create(v,"/03/OTHER.BIN",1));OK(core->write(v,"/03/OTHER.BIN",0,expected,317));
+    OK(core->write(v,"/02/SPARSE.BIN",51000,expected+51000,1003));payload(v,"/02/SPARSE.BIN",expected,sizeof expected);
+    IfsFsExtentV2 ex[16];uint32_t n=0;OK(defrag->map(v,"/02/SPARSE.BIN",0,ex,16,&n));unsigned holes=0;uint64_t off=0;
+    for(unsigned i=0;i<n;i++){assert(ex[i].logical_offset==off);off+=ex[i].length;holes+=!!(ex[i].flags&IFS_FS_EXTENT_HOLE);}
+    assert(holes&&off==sizeof expected);
+    void *plan=NULL;uint64_t moved=0;OK(defrag->plan(v,"/",0,&plan));OK(defrag->execute(v,plan,&moved));OK(defrag->verify(v,plan));defrag->release_plan(v,plan);
+    payload(v,"/02/SPARSE.BIN",expected,sizeof expected);
+    char label[20];OK(vol->label(v,label,sizeof label,&n));assert(!strcmp(label,"QUALIFY"));
+    OK(vol->set_label(v,"REVISED"));OK(vol->sync(v));OK(core->unmount(v));v=mount(&h);
+    OK(vol->label(v,label,sizeof label,&n));assert(!strcmp(label,"REVISED"));integrity(v);close_media(&m,v);
+    m=media(SMALL,512,NULL);h=runtime(&m,0);OK(vol->format(&h,1,NULL,0));v=mount(&h);
+    for(unsigned i=0;i<64;i++){char p[24];snprintf(p,sizeof p,"/00/N%03u",i);OK(core->create(v,p,1));}
+    assert(core->create(v,"/00/OVER",1)==IFS_FS_NO_SPACE);
+    OK(core->remove(v,"/00/N003"));OK(core->create(v,"/00/REUSE",1));raw_oracle(&m,v);close_media(&m,v);
+    puts("PASS: wide allocation pointers, sparse mapping and whole-volume defrag, labels and directory exhaustion");
+}
+static void faults(void)
+{
+    Medium m=media(SMALL,512,NULL);IfsFsHostRuntimeV2 h=runtime(&m,0);OK(vol->format(&h,1,NULL,0));void *v=mount(&h);
+    uint8_t before[2400],after[2400],patch[800];pattern(before,sizeof before,71);memcpy(after,before,sizeof before);pattern(patch,sizeof patch,99);memcpy(after+700,patch,sizeof patch);
+    OK(core->create(v,"/00/FAULT.BIN",1));OK(core->write(v,"/00/FAULT.BIN",0,before,sizeof before));OK(core->unmount(v));
+    uint8_t *snapshot=malloc(m.size);assert(snapshot);memcpy(snapshot,m.bytes,m.size);
+    v=mount(&h);m.events=0;OK(core->write(v,"/00/FAULT.BIN",700,patch,sizeof patch));unsigned events=m.events;
+    payload(v,"/00/FAULT.BIN",after,sizeof after);OK(core->unmount(v));
+    for(unsigned fault=1;fault<=events;fault++){
+        memcpy(m.bytes,snapshot,m.size);v=mount(&h);m.events=0;m.fail=fault;
+        assert(core->write(v,"/00/FAULT.BIN",700,patch,sizeof patch)!=0);m.fail=0;
+        uint64_t repaired=0;OK(vol->repair(v,0,&repaired));payload(v,"/00/FAULT.BIN",before,sizeof before);
+        raw_oracle(&m,v);OK(core->unmount(v));assert(!m.live);
+    }
+    free(snapshot);free(m.bytes);printf("PASS: %u individual mutation write/flush failures, mounted-session rollback\n",events);
+}
+static char *slurp(const char *p,unsigned *n)
+{
+    FILE *f=fopen(p,"rb");assert(f&&!fseek(f,0,SEEK_END));long bytes=ftell(f);assert(bytes>=0&&bytes<100000000);rewind(f);
+    char *b=calloc(1,(size_t)bytes+1);assert(b&&fread(b,1,(size_t)bytes,f)==(size_t)bytes&&!fclose(f));*n=(unsigned)bytes;return b;
+}
+static void save(const char *p,const void *b,unsigned n)
+{FILE *f=fopen(p,"wb");assert(f&&fwrite(b,1,n,f)==n&&!fclose(f));}
+/* Generic media CLI used only by the independent exchange script. */
+static void exchange(int argc,char **argv)
+{
+    assert(argc>=7);unsigned size=(unsigned)strtoul(argv[4],NULL,10),n=0;
+    char *definition=strcmp(argv[5],"-")?slurp(argv[5],&n):NULL;
+    Medium m=media(size,512,definition);const char *cmd=argv[3],*image=argv[6];
+    int formatting=!strcmp(cmd,"format"),put=!strcmp(cmd,"put");
+    if(!formatting){char *data=slurp(image,&n);assert(n==size);memcpy(m.bytes,data,n);free(data);}
+    IfsFsHostRuntimeV2 h=runtime(&m,!formatting&&!put);
+    if(formatting){assert(argc==8);OK(vol->format(&h,(uint32_t)strtoul(argv[7],NULL,10),NULL,0));}
+    else {
+        void *v=mount(&h);
+        if(put){assert(argc==9);char *data=slurp(argv[8],&n);
+            int rc=core->create(v,argv[7],1);assert(!rc||rc==IFS_FS_EXISTS);
+            OK(core->truncate(v,argv[7],0));OK(core->write(v,argv[7],0,data,n));free(data);
+        }else if(!strcmp(cmd,"get")){assert(argc==9);n=(unsigned)length(v,argv[7]);char *data=malloc(n?n:1);assert(data);OK(core->read(v,argv[7],0,data,n));save(argv[8],data,n);free(data);}
+        else assert(!strcmp(cmd,"check"));
+        integrity(v);OK(core->unmount(v));
+    }
+    if(formatting||put)save(image,m.bytes,size);
+    assert(!m.live);free(m.bytes);free(definition);
+}
+typedef struct {unsigned steps,sector;uint32_t seed;} Worker;
+static void *worker(void *p){Worker *w=p;model_run(w->steps,w->seed,w->sector);return NULL;}
+int main(int argc,char **argv)
+{
+    setvbuf(stdout,NULL,_IONBF,0);assert(argc>=2);
+    void *lib=dlopen(argv[1],RTLD_NOW|RTLD_LOCAL);if(!lib){fprintf(stderr,"%s\n",dlerror());return 1;}
+    IfsFsModuleApiEntryV2 get=(IfsFsModuleApiEntryV2)dlsym(lib,IFS_FS_COMMON_EXPORT_V2);assert(get);
+    const IfsFsModuleApiV2 *api=get();assert(ifs_fs_api_v2_valid(api,"cpm"));
+    core=(const void*)ifs_fs_group_v2(api,IFS_FS_GROUP_CORE);vol=(const void*)ifs_fs_group_v2(api,IFS_FS_GROUP_VOLUME);
+    meta=(const void*)ifs_fs_group_v2(api,IFS_FS_GROUP_METADATA);alloc=(const void*)ifs_fs_group_v2(api,IFS_FS_GROUP_ALLOCATION);
+    defrag=(const void*)ifs_fs_group_v2(api,IFS_FS_GROUP_DEFRAG);assert(core&&vol&&meta&&alloc&&defrag);
+    hosted=!!(api->runtime_profiles&IFS_FS_PROFILE_HOSTED);assert(!!core->write==hosted&&!!vol->format==hosted);
+    if(argc>2&&!strcmp(argv[2],"--image"))exchange(argc,argv);
+    else if(argc==3&&!strcmp(argv[2],"--stress")){
+        assert(hosted);for(unsigned i=0;i<4;i++)model_run(50000,0x8392ab17u+i*7919u,i%2?4096:512);
+        puts("PASS: 200000 independent model operations");
+    }else if(argc==3&&!strcmp(argv[2],"--concurrent")){
+        assert(hosted);pthread_t threads[8];Worker w[8];
+        for(unsigned i=0;i<8;i++){w[i]=(Worker){2000,i%2?4096:512,0x993a21u+i*31};assert(!pthread_create(&threads[i],NULL,worker,&w[i]));}
+        for(unsigned i=0;i<8;i++)assert(!pthread_join(threads[i],NULL));
+        puts("PASS: eight concurrent independent mounts, 16000 operations");
+    }else{
+        assert(argc==2);reader();if(hosted){model_run(1000,1234567,512);model_run(1000,0x221193u,4096);dates_and_credentials();sparse_and_capacity();faults();}
+        puts("PASS: independent native CP/M qualification");
+    }
+    assert(!dlclose(lib));return 0;
+}
