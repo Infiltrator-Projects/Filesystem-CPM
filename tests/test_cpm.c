@@ -231,6 +231,7 @@ int main(int argc,char **argv){
       assert(core->mount(&h,&v,&info)==0&&v);
       assert(core->create(v,"/00/SPARSE.BIN",IFS_FS_ENTRY_FILE)==0);
       assert(core->create(v,"/00/FILL.BIN",IFS_FS_ENTRY_FILE)==0);
+      assert(core->truncate(v,"/00/SPARSE.BIN",4097)==0);
       assert(core->write(v,"/00/SPARSE.BIN",0,"A",1)==0);
       assert(core->write(v,"/00/FILL.BIN",0,"F",1)==0);
       assert(core->write(v,"/00/SPARSE.BIN",4096,"B",1)==0);
