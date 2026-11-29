@@ -361,6 +361,11 @@ static int decode(Volume *v)
     /* Missing physical extents and allocation pointers represent zero
      * records in CP/M random-record files, not allocated disk blocks. */
     for(unsigned f=0;f<v->count;f++)if(v->files[f].user==0&&same(v->files[f].name,"!!!TIME&.DAT")){
+        /* Some cpmtools mkfs -t versions leave a zero-length placeholder
+         * rather than allocating and writing DateStamper. It owns no
+         * timestamp records; treat it as an ordinary empty file. Never
+         * infer a DateStamper extent from neighbouring file data. */
+        if(!v->files[f].size)continue;
         unsigned bytes=((v->g.slots+7u)/8u)*128u;
         if(v->slot_owner[0]!=f+1u||v->files[f].size!=bytes||bytes>sizeof(v->ds))return IFS_FS_CORRUPT;
         for(unsigned i=0;i<(bytes+v->g.block-1u)/v->g.block;i++)

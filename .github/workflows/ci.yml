@@ -111,7 +111,25 @@ jobs:
             fsck.cpm -n -f exchange "build/native-$profile.img"
             cpmcp -f exchange "build/native-$profile.img" 3:proof.bin "build/restored-$profile.bin"
             cmp "build/expected-$profile.bin" "build/restored-$profile.bin"
-            mkfs.cpm -f exchange -t "build/foreign-$profile.img"
+            case "$profile" in
+              p2dos|3) mkfs.cpm -f exchange -t "build/foreign-$profile.img";;
+              *) mkfs.cpm -f exchange "build/foreign-$profile.img";;
+            esac
+            # Debian cpmtools 2.23 mkfs -t creates a zero-length
+            # DateStamper placeholder on these older formats. Generate
+            # the documented independent record bytes, then let cpmcp
+            # allocate the file and write its directory and data.
+            if [ "$profile" = 2.2 ]; then
+              python3 - <<'PY'
+          from pathlib import Path
+          record = bytearray(128)
+          for i, ch in enumerate(b"!!!TIME"):
+              record[i * 16 + 15] = ch
+          record[127] = sum(record[:127]) & 255
+          Path("build/date-stamper.bin").write_bytes(record * 8)
+          PY
+              cpmcp -f exchange "build/foreign-$profile.img" build/date-stamper.bin '0:!!!TIME&.DAT'
+            fi
             truncate -s 184320 "build/foreign-$profile.img"
             cp build/proof.bin "build/foreign-$profile.bin"
             cpmcp -f exchange "build/foreign-$profile.img" "build/foreign-$profile.bin" 3:proof.bin
