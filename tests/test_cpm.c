@@ -226,8 +226,7 @@ int main(int argc,char **argv){
       assert(vol->query(v,&info)==0&&info.free_bytes==173u*1024u);
       assert(core->unmount(v)==0&&!c.allocs);
       /* Native date records, not a synthetic metadata sidecar. */
-      assert(vol->format(&h,1,"",0)==0);
-      for(unsigned slot=3;slot<64;slot+=4){memset(image+BASE+slot*32,0,32);image[BASE+slot*32]=0x21;}
+      assert(vol->format(&h,5,"",0)==0);
       assert(core->mount(&h,&v,&info)==0&&v);
       assert(core->create(v,"/00/DATE.BIN",IFS_FS_ENTRY_FILE)==0);
       assert(core->write(v,"/00/DATE.BIN",0,proof,LENGTH)==0);
@@ -277,6 +276,29 @@ int main(int argc,char **argv){
       h.credential=NULL;c.secret=NULL;
       assert(core->remove(v,"/02/SECRET.BIN")==0);
       assert(core->unmount(v)==0&&!c.allocs);
+      /* Native DateStamper backing file, checksums and three BCD dates. */
+      static const char dsdef[]="diskdef ds\nseclen 512\ntracks 40\nsectrk 9\nblocksize 1024\nmaxdir 64\nskew 1\nboottrk 1\nos 2.2\nend\n";
+      h.options_format_id="cpm";h.options_data=dsdef;h.options_bytes=sizeof(dsdef)-1;
+      assert(vol->format(&h,7,"",0)==0);
+      assert(core->mount(&h,&v,&info)==0&&v);
+      assert(core->stat(v,"/00/!!!TIME&.DAT",&e)==0&&e.size_bytes==1024);
+      assert(core->remove(v,"/00/!!!TIME&.DAT")==IFS_FS_ACCESS);
+      assert(core->create(v,"/00/DS.BIN",IFS_FS_ENTRY_FILE)==0);
+      assert(core->write(v,"/00/DS.BIN",0,proof,LENGTH)==0);
+      m=(IfsFsMetadataV2){.structure_bytes=sizeof(m),.mask=IFS_FS_META_SET_TIMES,
+       .created_ns=INT64_C(1700000040000000000),.accessed_ns=INT64_C(1700000100000000000),.modified_ns=INT64_C(1700000160000000000)};
+      assert(meta->set(v,"/00/DS.BIN",&m)==0);
+      assert(core->write(v,"/00/DS.BIN",50000,"x",1)==0);
+      assert(core->rename(v,"/00/DS.BIN","/03/DS.BIN")==0);
+      assert(core->unmount(v)==0&&!c.allocs);
+      assert(core->mount(&h,&v,&info)==0&&v);
+      assert(meta->get(v,"/03/DS.BIN",&m)==0&&m.created_ns==INT64_C(1700000040000000000)&&m.accessed_ns==INT64_C(1700000100000000000)&&m.modified_ns==INT64_C(1700000160000000000));
+      assert(core->remove(v,"/03/DS.BIN")==0);
+      assert(core->unmount(v)==0&&!c.allocs);
+      image[BASE+2048+127]^=1;
+      uint32_t dv=99;assert(core->probe(&h,&dv)==IFS_FS_CORRUPT&&!dv&&!c.allocs);
+      image[BASE+2048+127]^=1;
+      h.options_format_id=NULL;h.options_data=NULL;h.options_bytes=0;
       h.capabilities=IFS_FS_HOST_READ_ONLY;h.write_at=NULL;h.flush=NULL;
     }
   }
