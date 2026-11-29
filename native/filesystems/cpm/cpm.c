@@ -25,6 +25,9 @@ typedef struct {
     uint32_t size;
     char name[13];
 } File;
+#ifndef IFS_FREESTANDING
+typedef struct UndoBlock {struct UndoBlock *next;unsigned block;uint8_t data[];} UndoBlock;
+#endif
 typedef struct {
     const IfsFsHostRuntimeV2 *host;
     Geometry g;
@@ -37,6 +40,7 @@ typedef struct {
 #ifndef IFS_FREESTANDING
     uint8_t rollback_dir[MAX_SLOTS*32u],rollback_ds[MAX_SLOTS*16u];
     unsigned rollback_bytes,rollback_ready;
+    UndoBlock *undo;
 #endif
     uint64_t generation;
     void *plan;
@@ -266,6 +270,7 @@ static int data_write(Volume *v,uint64_t at,const void *in,uint32_t n)
     return IFS_FS_OK;
 }
 #endif
+static unsigned user_count(const Geometry *g){return g->os==CPM3||g->os==ISX?16u:32u;}
 static unsigned record_extent(const uint8_t *d){return (d[12]&31u)|((d[14]&63u)<<5);}
 static uint32_t record_size(Volume *v,const uint8_t *d)
 {
@@ -312,6 +317,7 @@ static int decode(Volume *v)
          * diskdefs use these values for real high-user files instead. */
         if(d[0]>31u)return IFS_FS_UNSUPPORTED;
         if(d[0]>=16u&&v->g.os==CPM3)continue;
+        if(d[0]>=user_count(&v->g))return IFS_FS_CORRUPT;
         if((d[12]&0xe0u)||(d[14]&0xc0u)||d[15]>128u||d[13]>127u||
            (!d[15]&&d[13]))return IFS_FS_CORRUPT;
         if(record_extent(d)>=v->g.max_extents)return IFS_FS_CORRUPT;
@@ -407,6 +413,10 @@ static int unmount_volume(void *volume)
 {
     Volume *v=volume;if(!v)return IFS_FS_INVALID;
     if(v->plan)return IFS_FS_BUSY;
+#ifndef IFS_FREESTANDING
+    /* A failed in-place write retains its original bytes until recovery. */
+    if(v->undo)return IFS_FS_BUSY;
+#endif
     v->host->release(v->host->context,v);return IFS_FS_OK;
 }
 static int resolve(Volume *v,const char *path,unsigned *user,File **file)
@@ -417,7 +427,7 @@ static int resolve(Volume *v,const char *path,unsigned *user,File **file)
     if(!path[1])return IFS_FS_OK;
     if(!path[2]||path[1]<'0'||path[1]>'3'||path[2]<'0'||path[2]>'9')return IFS_FS_NOT_FOUND;
     *user=(unsigned)(path[1]-'0')*10u+(unsigned)(path[2]-'0');
-    if(*user>=(v->g.os==CPM3?16u:32u))return IFS_FS_NOT_FOUND;
+    if(*user>=user_count(&v->g))return IFS_FS_NOT_FOUND;
     if(!path[3])return IFS_FS_OK;
     if(path[3]!='/')return IFS_FS_NOT_FOUND;
     char name[13];unsigned n=0;
@@ -577,7 +587,7 @@ static int list_path(void *volume,const char *path,uint32_t index,IfsFsEntryV2 *
     /* The 16 logical user areas are an interface namespace, not on-disk
      * hierarchical directories or invented file records. */
     if(user==32u){
-        if(index>=(v->g.os==CPM3?16u:32u))return IFS_FS_END;
+        if(index>=user_count(&v->g))return IFS_FS_END;
         char name[3];area(index,name);return entry(e,name,IFS_FS_ENTRY_DIRECTORY,0);
     }
     for(unsigned i=0;i<v->count;i++)if(v->files[i].user==user){
@@ -653,7 +663,7 @@ static int encode_path(Volume *v,const char *path,unsigned *user,uint8_t name[11
     if(!path||path[0]!='/'||!path[1]||!path[2]||path[3]!='/')return IFS_FS_INVALID;
     if(path[1]<'0'||path[1]>'3'||path[2]<'0'||path[2]>'9')return IFS_FS_INVALID;
     *user=(unsigned)(path[1]-'0')*10u+(unsigned)(path[2]-'0');
-    if(*user>=(v->g.os==CPM3?16u:32u))return IFS_FS_INVALID;
+    if(*user>=user_count(&v->g))return IFS_FS_INVALID;
     for(unsigned i=0;i<11;i++)name[i]=' ';
     unsigned n=0,ext=0;int dot=0;
     for(const char *p=path+4;*p;p++) {
@@ -686,7 +696,7 @@ static int encode_ds_time(int64_t ns,uint8_t *p)
     for(unsigned i=0;i<5;i++)p[i]=(uint8_t)((a[i]/10u)*16u+a[i]%10u);
     return IFS_FS_OK;
 }
-static int file_record(Volume *v,const uint8_t *d){return d[0]<(v->g.os==CPM3?16u:32u);}
+static int file_record(Volume *v,const uint8_t *d){return d[0]<user_count(&v->g);}
 static int same_record(const uint8_t *a,const uint8_t *b)
 {
     if(a[0]!=b[0])return 0;
@@ -701,6 +711,18 @@ static void ds_checksums(uint8_t *d,unsigned bytes)
         unsigned sum=0;for(unsigned j=0;j<127;j++)sum+=d[at+j];
         d[at+127]=(uint8_t)sum;
     }
+}
+static void discard_undo(Volume *v)
+{
+    while(v->undo){UndoBlock *p=v->undo;v->undo=p->next;v->host->release(v->host->context,p);}
+}
+static void begin_rollback(Volume *v)
+{
+    if(v->rollback_ready)return;
+    copy(v->rollback_dir,v->dir,v->g.slots*32u);
+    v->rollback_bytes=v->ds_bytes;
+    if(v->ds_bytes)copy(v->rollback_ds,v->ds,v->ds_bytes);
+    v->rollback_ready=1;v->stale=1;
 }
 static int publish_dates(Volume *v,const uint8_t *dir,const uint8_t *override,unsigned modified)
 {
@@ -728,10 +750,7 @@ static int publish_dates(Volume *v,const uint8_t *dir,const uint8_t *override,un
         }
         ds_checksums(dates,v->ds_bytes);
     }
-    copy(v->rollback_dir,v->dir,v->g.slots*32u);
-    v->rollback_bytes=v->ds_bytes;
-    if(v->ds_bytes)copy(v->rollback_ds,v->ds,v->ds_bytes);
-    v->rollback_ready=1;v->stale=1;
+    begin_rollback(v);
     int rc=IFS_FS_OK;
     if(v->ds_owner&&!equal(v->ds,dates,v->ds_bytes)){
         rc=data_write(v,(uint64_t)v->g.dir_blocks*v->g.block,dates,v->ds_bytes);
@@ -740,11 +759,11 @@ static int publish_dates(Volume *v,const uint8_t *dir,const uint8_t *override,un
     if(!rc)rc=data_write(v,0,dir,v->g.slots*32u);
     if(!rc&&v->host->flush(v->host->context))rc=IFS_FS_IO_ERROR;
     if(!rc)rc=decode(v);
-    if(!rc){v->stale=0;v->rollback_ready=0;v->generation++;}
+    if(!rc){v->stale=0;v->rollback_ready=0;discard_undo(v);v->generation++;}
     return rc;
 }
-/* A failed directory publication never overwrote old file blocks.
- * Restore the verified pre-publication directory and DateStamper records
+/* Restore original in-place data, then the verified pre-publication
+ * directory and DateStamper records
  * while the exclusive lease and original in-memory snapshot still exist.
  * No claim of power-loss journalling is made for native CP/M. */
 static int recover_volume(void *volume,uint32_t flags,uint64_t *repaired)
@@ -755,12 +774,13 @@ static int recover_volume(void *volume,uint32_t flags,uint64_t *repaired)
     if(!v->stale){Volume *fresh;int rc=load(v->host,&fresh);if(!rc)v->host->release(v->host->context,fresh);return rc;}
     if(!v->rollback_ready)return IFS_FS_CORRUPT;
     int rc=IFS_FS_OK;
-    if(v->rollback_bytes)rc=data_write(v,(uint64_t)v->g.dir_blocks*v->g.block,v->rollback_ds,v->rollback_bytes);
+    for(UndoBlock *p=v->undo;p&&!rc;p=p->next)rc=data_write(v,(uint64_t)p->block*v->g.block,p->data,v->g.block);
+    if(!rc&&v->rollback_bytes)rc=data_write(v,(uint64_t)v->g.dir_blocks*v->g.block,v->rollback_ds,v->rollback_bytes);
     if(!rc&&v->host->flush(v->host->context))rc=IFS_FS_IO_ERROR;
     if(!rc)rc=data_write(v,0,v->rollback_dir,v->g.slots*32u);
     if(!rc&&v->host->flush(v->host->context))rc=IFS_FS_IO_ERROR;
     if(!rc)rc=decode(v);
-    if(!rc){v->stale=0;v->rollback_ready=0;v->generation++;*repaired=1;}
+    if(!rc){v->stale=0;v->rollback_ready=0;discard_undo(v);v->generation++;*repaired=1;}
     return rc;
 }
 static int publish(Volume *v,const uint8_t *dir){return publish_dates(v,dir,NULL,0);}
@@ -923,12 +943,25 @@ static int change(Volume *v,const char *path,uint64_t offset,const void *src,uin
         found=1;dir[i*32u]=0xe5;clear_stamp(v,dir,i);
     }
     if(!found){rc=IFS_FS_CORRUPT;goto done;}
+    /* Reserve free blocks for genuinely new allocations first. If a
+     * full-volume overwrite cannot afford copy-on-write, use the existing
+     * allocation with an exact in-memory undo image. No new on-disk format. */
+    unsigned needed=0;
+    for(unsigned i=0;i<blocks;i++){
+        uint32_t lo=i*block,hi=lo+block;
+        if(!trunc&&offset<hi&&end>lo&&!file_block(v,f,i))needed++;
+    }
+    unsigned free_count=v->g.blocks-v->used;
+    if(needed>free_count){rc=IFS_FS_NO_SPACE;goto done;}
+    unsigned cow_budget=free_count-needed;
     for(unsigned i=0;i<blocks;i++){
         uint32_t lo=i*block,hi=lo+block;
         unsigned b=file_block(v,f,i);
         int touched=!trunc&&offset<hi&&end>lo;
         int clear_tail=(size>old&&old>lo&&old<hi&&b)||(size<old&&size>lo&&size<hi&&b);
         if(touched||clear_tail){
+            if(b&&!cow_budget){next[i]=(uint16_t)b;staged[i]=2;continue;}
+            if(b)cow_budget--;
             unsigned fresh;for(fresh=v->g.dir_blocks;fresh<v->g.blocks&&busy[fresh];fresh++){}
             if(fresh==v->g.blocks){rc=IFS_FS_NO_SPACE;goto done;}
             busy[fresh]=1;b=fresh;staged[i]=1;
@@ -956,6 +989,14 @@ static int change(Volume *v,const char *path,uint64_t offset,const void *src,uin
         uint8_t *date=mutable_stamp(v,dir,slot);if(date)date[8]=(uint8_t)password_mode(v,f);
         for(unsigned i=first;i<stop;i++)set_pointer(v,d,i-first,next[i]);
     }
+    /* Preflight every undo allocation and read before writing anything. */
+    for(unsigned i=0;i<blocks;i++)if(staged[i]==2){
+        UndoBlock *p=v->host->allocate(v->host->context,sizeof(*p)+block);
+        if(!p){rc=IFS_FS_NO_MEMORY;goto done;}
+        p->block=next[i];p->next=v->undo;v->undo=p;
+        rc=data_read(v,(uint64_t)p->block*block,p->data,block);if(rc)goto done;
+    }
+    if(v->undo)begin_rollback(v);
     /* Every destination is reserved before any data write. */
     for(unsigned i=0;i<blocks;i++)if(staged[i]){
         uint32_t lo=i*block,hi=lo+block;zero(data,block);
@@ -974,6 +1015,7 @@ static int change(Volume *v,const char *path,uint64_t offset,const void *src,uin
     if(v->host->flush(v->host->context)){rc=IFS_FS_IO_ERROR;goto done;}
     rc=publish_dates(v,dir,NULL,owner);
 done:
+    if(!v->stale)discard_undo(v);
     if(next)v->host->release(v->host->context,next);
     if(staged)v->host->release(v->host->context,staged);
     if(busy)v->host->release(v->host->context,busy);
@@ -994,7 +1036,7 @@ static int format(const IfsFsHostRuntimeV2 *h,uint32_t variant,const char *label
     if(!ifs_fs_host_v2_valid(h)||flags)return IFS_FS_INVALID;
     const uint8_t *spec=(variant==1||variant==5)?spec180:(variant==2||variant==6)?spec720:NULL;
     Geometry g;
-    if(variant==4||variant==7){const void *options;uint32_t n;int rc=ifs_fs_host_options_v2(h,"cpm",&options,&n);
+    if(variant==4||variant==7||variant==8){const void *options;uint32_t n;int rc=ifs_fs_host_options_v2(h,"cpm",&options,&n);
         if(rc)return IFS_FS_UNSUPPORTED;
         rc=parse_diskdef(options,n,h->volume_bytes,&g);if(rc)return rc;
     }else if(!spec||parse_spec(spec,h->volume_bytes,&g))return IFS_FS_UNSUPPORTED;
@@ -1009,11 +1051,12 @@ static int format(const IfsFsHostRuntimeV2 *h,uint32_t variant,const char *label
         copy(boot+0x7c,"CP/M",4);copy(boot+128,spec,8);}
     for(unsigned i=0;i<sizeof(dir);i++)dir[i]=0xe5;
     if(label_len&&g.os!=CPM3)return IFS_FS_UNSUPPORTED;
-    if(variant==5||variant==6){
+    if(variant==8&&g.os!=CPM3&&g.os!=P2DOS)return IFS_FS_UNSUPPORTED;
+    if(variant==5||variant==6||variant==8){
         if(g.slots%4u)return IFS_FS_UNSUPPORTED;
         for(unsigned i=3;i<g.slots;i+=4){zero(dir+i*32u,32);dir[i*32u]=0x21;}
     }
-    if(label_len){zero(dir,32);dir[0]=0x20;dir[12]=(uint8_t)((variant==5||variant==6)?17:1);
+    if(label_len){zero(dir,32);dir[0]=0x20;dir[12]=(uint8_t)((variant==5||variant==6||variant==8)?17:1);
         for(unsigned i=0;i<11;i++)dir[i+1]=(uint8_t)(i<label_len?upper(label[i]):' ');
     }
     /* Invalidate the old identity before replacing allocation metadata. */
@@ -1022,7 +1065,7 @@ static int format(const IfsFsHostRuntimeV2 *h,uint32_t variant,const char *label
     zero(temporary,sizeof(*temporary));temporary->host=h;temporary->g=g;
     if(variant==7){
         unsigned bytes=((g.slots+7u)/8u)*128u,blocks=(bytes+g.block-1u)/g.block;
-        if(g.os==CPM3||bytes>g.extent||g.dir_blocks+blocks>g.blocks){h->release(h->context,temporary);return IFS_FS_UNSUPPORTED;}
+        if(g.os==CPM3||g.os==P2DOS||bytes>g.extent||g.dir_blocks+blocks>g.blocks){h->release(h->context,temporary);return IFS_FS_UNSUPPORTED;}
         zero(dir,32);copy(dir+1,"!!!TIME&DAT",11);
         set_extent(temporary,dir,0,bytes);
         for(unsigned i=0;i<blocks;i++)set_pointer(temporary,dir,i,g.dir_blocks+i);
