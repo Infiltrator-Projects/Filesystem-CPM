@@ -26,6 +26,8 @@ typedef struct {
     File files[SLOTS];
     uint32_t count, used;
     unsigned stale, special;
+    uint64_t generation;
+    void *plan;
 } Volume;
 static void zero(void *p,size_t n){uint8_t *b=p;while(n--)*b++=0;}
 static int equal(const uint8_t *p,const uint8_t *q,uint32_t n)
@@ -161,6 +163,7 @@ static int mount_volume(const IfsFsHostRuntimeV2 *h,void **out,IfsFsVolumeInfoV2
 static int unmount_volume(void *volume)
 {
     Volume *v=volume;if(!v)return IFS_FS_INVALID;
+    if(v->plan)return IFS_FS_BUSY;
     v->host->release(v->host->context,v);return IFS_FS_OK;
 }
 static int resolve(Volume *v,const char *path,unsigned *user,File **file)
@@ -263,12 +266,12 @@ static int allocation(void *volume,uint64_t first,IfsFsAllocationRangeV2 *out,ui
     }
     return IFS_FS_OK;
 }
-#ifndef IFS_FREESTANDING
 static unsigned file_block(Volume *v,File *f,unsigned i)
 {
     unsigned e=i/16u,slot=e<EXTENTS?f->slots[e]:0;
     return slot?v->dir[(slot-1u)*32u+16u+i%16u]:0;
 }
+#ifndef IFS_FREESTANDING
 static void copy(void *dst,const void *src,size_t n)
 {uint8_t *d=dst;const uint8_t *s=src;while(n--)*d++=*s++;}
 static int writable(Volume *v)
@@ -310,7 +313,7 @@ static int publish(Volume *v,const uint8_t *dir)
     int rc=ifs_fs_host_write_bytes_v2(v->host,BASE,dir,sizeof(v->dir));
     if(!rc&&v->host->flush(v->host->context))rc=IFS_FS_IO_ERROR;
     if(!rc)rc=decode(v);
-    if(!rc)v->stale=0;
+    if(!rc){v->stale=0;v->generation++;}
     return rc;
 }
 static int create(void *volume,const char *path,uint32_t type)
@@ -448,6 +451,134 @@ static int format(const IfsFsHostRuntimeV2 *h,uint32_t variant,const char *label
     return rc;
 }
 #endif
+/* A logical hole has no physical address. The current Common extent
+ * contract has no hole flag; refuse sparse mappings, never invent one. */
+static int map_file(void *volume,const char *path,uint64_t first,IfsFsExtentV2 *out,uint32_t cap,uint32_t *written)
+{
+    if(!written)return IFS_FS_INVALID;
+    *written=0;if(!out||!cap)return IFS_FS_INVALID;
+    Volume *v=volume;unsigned u;File *f;int rc=resolve(v,path,&u,&f);if(rc)return rc;
+    if(!f)return IFS_FS_INVALID;
+    unsigned blocks=(f->size+BLOCK-1)/BLOCK;
+    for(unsigned i=0;i<blocks;i++)if(!file_block(v,f,i))return IFS_FS_UNSUPPORTED;
+    uint64_t index=0;
+    for(unsigned i=0;i<blocks;){
+        unsigned b=file_block(v,f,i),j=i+1;
+        while(j<blocks&&file_block(v,f,j)==b+j-i)j++;
+        if(index++>=first&&*written<cap){
+            uint64_t end=(uint64_t)j*BLOCK;if(end>f->size)end=f->size;
+            out[(*written)++]=(IfsFsExtentV2){(uint64_t)i*BLOCK,BASE+(uint64_t)b*BLOCK,end-(uint64_t)i*BLOCK,0,0};
+        }
+        i=j;
+    }
+    return *written?IFS_FS_OK:IFS_FS_END;
+}
+#ifndef IFS_FREESTANDING
+typedef struct {
+    uint64_t generation;unsigned blocks,start,done;
+    uint32_t size;
+    char path[17];
+    uint8_t data[];
+} Plan;
+/* The entire medium is under 180 KiB. Keeping original bytes in the
+ * opaque plan makes verification independent of a weak checksum. */
+static int plan_file(void *volume,const char *path,uint32_t policy,void **out)
+{
+    if(!out)return IFS_FS_INVALID;
+    *out=NULL;Volume *v=volume;if(!v||policy)return IFS_FS_INVALID;
+    if(v->plan)return IFS_FS_BUSY;
+    unsigned u;File *f;int rc=resolve(v,path,&u,&f);if(rc)return rc;
+    if(!f)return IFS_FS_INVALID;
+    unsigned blocks=(f->size+BLOCK-1)/BLOCK,start=blocks?file_block(v,f,0):0;
+    int fragmented=0;
+    for(unsigned i=0;i<blocks;i++){
+        unsigned b=file_block(v,f,i);if(!b)return IFS_FS_UNSUPPORTED;
+        if(b!=start+i)fragmented=1;
+    }
+    if(fragmented){
+        unsigned run=0;start=0;
+        for(unsigned i=DIRECTORY_BLOCKS;i<BLOCKS;i++){
+            if(v->allocated[i])run=0;else if(++run==blocks){start=i+1-blocks;break;}
+        }
+        if(!start)return IFS_FS_NO_SPACE;
+    }
+    Plan *p=v->host->allocate(v->host->context,sizeof(*p)+f->size);
+    if(!p)return IFS_FS_NO_MEMORY;
+    zero(p,sizeof(*p));p->size=f->size;p->blocks=blocks;p->generation=v->generation;
+    p->start=start;p->done=!fragmented;
+    unsigned n=0;while(path[n]&&n<sizeof(p->path)-1){p->path[n]=path[n];n++;}
+    if(path[n]){v->host->release(v->host->context,p);return IFS_FS_INVALID;}
+    rc=read_path(v,path,0,p->data,p->size);
+    if(rc){v->host->release(v->host->context,p);return rc;}
+    v->plan=p;*out=p;return IFS_FS_OK;
+}
+static int execute_plan(void *volume,void *plan,uint64_t *moved)
+{
+    if(!moved)return IFS_FS_INVALID;
+    *moved=0;Volume *v=volume;int rc=writable(v);if(rc)return rc;
+    if(!plan||v->plan!=plan)return IFS_FS_INVALID;
+    Plan *p=plan;if(p->generation!=v->generation)return IFS_FS_BUSY;
+    if(p->done)return IFS_FS_OK;
+    unsigned u;File *f;rc=resolve(v,p->path,&u,&f);if(rc)return rc;
+    if(!f||f->size!=p->size)return IFS_FS_CORRUPT;
+    uint8_t dir[sizeof(v->dir)],data[BLOCK];copy(dir,v->dir,sizeof(dir));
+    for(unsigned i=0;i<p->blocks;i++){
+        unsigned b=p->start+i;if(b>=BLOCKS||v->allocated[b])return IFS_FS_BUSY;
+        unsigned slot=f->slots[i/16];if(!slot)return IFS_FS_CORRUPT;
+        dir[(slot-1u)*32u+16u+i%16]=(uint8_t)b;
+        unsigned n=p->size-i*BLOCK;if(n>BLOCK)n=BLOCK;
+        zero(data,BLOCK);copy(data,p->data+i*BLOCK,n);
+        rc=ifs_fs_host_write_bytes_v2(v->host,BASE+(uint64_t)b*BLOCK,data,BLOCK);if(rc)return rc;
+    }
+    if(v->host->flush(v->host->context))return IFS_FS_IO_ERROR;
+    rc=publish(v,dir);
+    if(!rc){p->generation=v->generation;p->done=1;*moved=p->size;}
+    return rc;
+}
+static int verify_plan(void *volume,void *plan)
+{
+    Volume *v=volume;if(!v||!plan||v->plan!=plan)return IFS_FS_INVALID;
+    Plan *p=plan;if(!p->done||p->generation!=v->generation)return IFS_FS_BUSY;
+    unsigned u;File *f;int rc=resolve(v,p->path,&u,&f);if(rc)return rc;
+    if(!f||f->size!=p->size)return IFS_FS_CORRUPT;
+    uint8_t data[BLOCK];
+    for(unsigned i=0;i<p->blocks;i++){
+        if(file_block(v,f,i)!=p->start+i)return IFS_FS_CORRUPT;
+        unsigned n=p->size-i*BLOCK;if(n>BLOCK)n=BLOCK;
+        rc=read_path(v,p->path,(uint64_t)i*BLOCK,data,n);
+        if(rc)return rc;
+        if(!equal(data,p->data+i*BLOCK,n))return IFS_FS_CORRUPT;
+    }
+    return IFS_FS_OK;
+}
+static void release_plan(void *volume,void *plan)
+{
+    Volume *v=volume;if(v&&plan&&v->plan==plan){v->plan=NULL;v->host->release(v->host->context,plan);}
+}
+static int default_profile(IfsFsFormatProfileV2 *p)
+{
+    if(!p||p->structure_bytes<sizeof(*p))return IFS_FS_INVALID;
+    *p=(IfsFsFormatProfileV2){.structure_bytes=sizeof(*p),.flags=IFS_FS_FORMAT_REQUIRE_CHECK,
+        .format_variant=PROFILE,.probe_variant=PROFILE,.exact_block_bytes=BLOCK,
+        .layout=IFS_FS_LAYOUT_MULTI_EXTENT,.minimum_bytes=IMAGE_BYTES,
+        .recommended_bytes=IMAGE_BYTES,.maximum_bytes=IMAGE_BYTES};
+    return IFS_FS_OK;
+}
+static const IfsFsFormatProfileOpsV2 format_profile={
+ .header={2,sizeof(IfsFsFormatProfileOpsV2),IFS_FS_GROUP_FORMAT_PROFILE,0,IFS_FS_FORMAT_PROFILE_DEFAULT},
+ .get_default=default_profile
+};
+#endif
+static const IfsFsDefragOpsV2 defrag_ops={
+ .header={2,sizeof(IfsFsDefragOpsV2),IFS_FS_GROUP_DEFRAG,0,IFS_FS_DEFRAG_MAP
+#ifndef IFS_FREESTANDING
+ |IFS_FS_DEFRAG_PLAN|IFS_FS_DEFRAG_EXECUTE|IFS_FS_DEFRAG_VERIFY
+#endif
+ },.map=map_file
+#ifndef IFS_FREESTANDING
+ ,.plan=plan_file,.execute=execute_plan,.verify=verify_plan,.release_plan=release_plan
+#endif
+};
 static int check_volume(void *volume,uint32_t flags,uint64_t *errors)
 {
     Volume *v=volume;if(!v||!errors||flags)return IFS_FS_INVALID;
@@ -485,6 +616,10 @@ static const IfsFsGroupHeaderV2 *group(uint32_t id,uint32_t min,uint32_t max)
     if(min>2u||max<2u)return NULL;
     if(id==IFS_FS_GROUP_CORE)return &core.header;
     if(id==IFS_FS_GROUP_ALLOCATION)return &allocation_ops.header;
+    if(id==IFS_FS_GROUP_DEFRAG)return &defrag_ops.header;
+#ifndef IFS_FREESTANDING
+    if(id==IFS_FS_GROUP_FORMAT_PROFILE)return &format_profile.header;
+#endif
     return id==IFS_FS_GROUP_VOLUME?&volume_ops.header:NULL;
 }
 static const IfsFsModuleApiV2 api={
@@ -494,6 +629,10 @@ static const IfsFsModuleApiV2 api={
 #else
  .runtime_profiles=IFS_FS_PROFILE_HOSTED,
 #endif
- .group_mask=IFS_FS_GROUP_BIT(IFS_FS_GROUP_CORE)|IFS_FS_GROUP_BIT(IFS_FS_GROUP_VOLUME)|IFS_FS_GROUP_BIT(IFS_FS_GROUP_ALLOCATION),.query_group=group
+ .group_mask=IFS_FS_GROUP_BIT(IFS_FS_GROUP_CORE)|IFS_FS_GROUP_BIT(IFS_FS_GROUP_VOLUME)|IFS_FS_GROUP_BIT(IFS_FS_GROUP_ALLOCATION)|IFS_FS_GROUP_BIT(IFS_FS_GROUP_DEFRAG)
+#ifndef IFS_FREESTANDING
+ |IFS_FS_GROUP_BIT(IFS_FS_GROUP_FORMAT_PROFILE)
+#endif
+ ,.query_group=group
 };
 __attribute__((visibility("default"))) const IfsFsModuleApiV2 *infiltrator_filesystem_api_v2(void){return &api;}
