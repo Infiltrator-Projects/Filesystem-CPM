@@ -52,8 +52,25 @@ jobs:
           cmp build/note.txt build/native-note.txt
           build/test_cpm ./build/freestanding/CPM.so build/native.img build/native-proof.bin
           build/test_cpm ./build/CPM.so build/native720.img build/expected720.bin --720
-          fsck.cpm -n -f amstrad build/native720.img
-          cpmcp -f amstrad build/native720.img 0:large.bin build/restored720.bin
+          # Ubuntu's cpmtools/libdsk amstrad auto-geometry path reports
+          # ENOMEM on this larger raw carrier. Specify the independent
+          # canonical linear disk definition explicitly, without changing
+          # one byte of the provider-created image or weakening fsck.
+          cat > diskdefs <<'EOF'
+          diskdef pcw720-native
+            seclen 512
+            tracks 160
+            sectrk 9
+            blocksize 2048
+            maxdir 256
+            skew 1
+            boottrk 2
+            os 3
+          end
+          EOF
+          fsck.cpm -n -f pcw720-native build/native720.img
+          cpmcp -f pcw720-native build/native720.img 0:large.bin build/restored720.bin
+          rm diskdefs
           cmp build/expected720.bin build/restored720.bin
       - name: Sanitizer qualification
         run: |
