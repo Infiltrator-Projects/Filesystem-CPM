@@ -332,7 +332,7 @@ static unsigned pointer(Volume *v,const uint8_t *d,unsigned i)
 static unsigned name_bucket(Volume *v,unsigned user,const char *name)
 {
     uint32_t hash=2166136261u^user;
-    while(*name)hash=(hash^(uint8_t)*name++)*16777619u;
+    for(const char *p=name;*p;p++)hash=(hash^(uint8_t)*p)*16777619u;
     unsigned mask=v->hash_size-1u,i=hash&mask;
     while(v->names[i]){
         File *f=&v->files[v->names[i]-1u];
