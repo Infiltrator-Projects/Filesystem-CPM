@@ -364,10 +364,54 @@ static unsigned file_block(Volume *v,File *f,unsigned i)
     unsigned slot=slot_for(v,f,i/v->g.pointers);
     return slot?pointer(v,v->dir+(slot-1u)*32u,i%v->g.pointers):0;
 }
-static int decode(Volume *v)
+/* Report native coordinates through the optional Common logger without
+ * exposing file contents or passwords. No host logger is required. */
+static int record_error(Volume *v,unsigned slot,const char *reason,unsigned value,int status)
 {
-    int rc=data_read(v,0,v->dir,v->g.slots*32u);
-    if(rc)return rc;
+    if(v->host->log){
+        char message[128],digits[12];unsigned n=0,k=0;
+        const char *prefix="CP/M directory slot ";while(*prefix)message[n++]=*prefix++;
+        unsigned x=slot;do{digits[k++]=(char)('0'+x%10u);x/=10u;}while(x);
+        while(k)message[n++]=digits[--k];
+        message[n++]=':';message[n++]=' ';
+        while(*reason&&n<sizeof message-14u)message[n++]=*reason++;
+        message[n++]=' ';x=value;do{digits[k++]=(char)('0'+x%10u);x/=10u;}while(x);
+        while(k)message[n++]=digits[--k];
+        message[n]=0;
+        v->host->log(v->host->context,2u,message);
+    }
+    return status;
+}
+static int validate_record(Volume *v,unsigned slot,const uint8_t *d)
+{
+    if((d[12]&0xe0u)||(d[14]&0xc0u)||record_extent(d)>=v->g.max_extents)
+        return record_error(v,slot,"invalid extent",record_extent(d),IFS_FS_CORRUPT);
+    if(d[15]>128u||d[13]>127u||(!d[15]&&d[13]))
+        return record_error(v,slot,"invalid record count",d[15],IFS_FS_CORRUPT);
+    if(record_size(v,d)>v->g.extent)
+        return record_error(v,slot,"extent size exceeds geometry",record_size(v,d),IFS_FS_CORRUPT);
+    return IFS_FS_OK;
+}
+/* One ownership validator is shared by the independent decoder and the
+ * mounted-session delta path. All former owners must be removed before
+ * claiming a changed set, so relocation cannot see its own stale bits. */
+static int claim_blocks(Volume *v,unsigned slot,const uint8_t *d)
+{
+    unsigned needed=(record_size(v,d)+v->g.block-1u)/v->g.block;
+    for(unsigned k=0;k<(v->g.wide?8u:16u);k++){
+        unsigned b=pointer(v,d,k);if(!b)continue;
+        if(k>=needed||k>=v->g.pointers)
+            return record_error(v,slot,"allocation outside extent",b,IFS_FS_UNSUPPORTED);
+        if(b<v->g.dir_blocks||b>=v->g.blocks)
+            return record_error(v,slot,"invalid allocation block",b,IFS_FS_CORRUPT);
+        if(bit(v->allocated,b))return record_error(v,slot,"duplicate allocation block",b,IFS_FS_CORRUPT);
+        mark(v->allocated,b,1);v->used++;
+    }
+    return IFS_FS_OK;
+}
+static int decode_cached(Volume *v)
+{
+    int rc;
     zero(v->allocated,bitmap_bytes(&v->g));zero(v->files,(size_t)v->g.slots*sizeof *v->files);
     zero(v->names,(size_t)v->hash_size*sizeof *v->names);zero(v->extents,(size_t)v->hash_size*sizeof *v->extents);
     zero(v->next_slot,(size_t)v->g.slots*sizeof *v->next_slot);
@@ -380,24 +424,22 @@ static int decode(Volume *v)
         const uint8_t *d=v->dir+slot*32u;
         if(d[0]==0xe5u)continue;
         if(d[0]==0x20u){
-            if(v->label_slot)return IFS_FS_CORRUPT;
+            if(v->label_slot)return record_error(v,slot,"duplicate volume label",v->label_slot-1u,IFS_FS_CORRUPT);
             v->label_slot=slot+1u;
             continue;
         }
         if(d[0]==0x21u){
-            if(slot%4u!=3u)return IFS_FS_CORRUPT;
+            if(slot%4u!=3u)return record_error(v,slot,"misplaced timestamp record",slot,IFS_FS_CORRUPT);
             v->dated=1;continue;
         }
         /* CP/M 3 uses 16..31 for password records; older explicit
          * diskdefs use these values for real high-user files instead. */
-        if(d[0]>31u)return IFS_FS_UNSUPPORTED;
+        if(d[0]>31u)return record_error(v,slot,"unsupported status",d[0],IFS_FS_UNSUPPORTED);
         if(d[0]>=16u&&v->g.os==CPM3)continue;
-        if(d[0]>=user_count(&v->g))return IFS_FS_CORRUPT;
-        if((d[12]&0xe0u)||(d[14]&0xc0u)||d[15]>128u||d[13]>127u||
-           (!d[15]&&d[13]))return IFS_FS_CORRUPT;
-        if(record_extent(d)>=v->g.max_extents)return IFS_FS_CORRUPT;
+        if(d[0]>=user_count(&v->g))return record_error(v,slot,"invalid user area",d[0],IFS_FS_CORRUPT);
+        rc=validate_record(v,slot,d);if(rc)return rc;
         unsigned ext=record_extent(d)/v->g.factor;
-        char name[13];rc=native_name(d,name);if(rc)return rc;
+        char name[13];rc=native_name(d,name);if(rc)return record_error(v,slot,"invalid filename",0,rc);
         unsigned bucket=name_bucket(v,d[0],name),id=v->names[bucket];
         if(!id){
             if(v->count==v->g.slots)return IFS_FS_CORRUPT;
@@ -405,21 +447,13 @@ static int decode(Volume *v)
             unsigned i=0;do{v->files[id-1u].name[i]=name[i];}while(name[i++]);
         }
         File *file=&v->files[id-1u];unsigned eb=extent_bucket(v,id,ext);
-        if(v->extents[eb])return IFS_FS_CORRUPT;
+        if(v->extents[eb])return record_error(v,slot,"duplicate extent group",ext,IFS_FS_CORRUPT);
         v->slot_owner[slot]=(uint16_t)id;v->slot_group[slot]=(uint16_t)ext;v->extents[eb]=(uint16_t)(slot+1u);
         if(file->last_slot)v->next_slot[file->last_slot-1u]=(uint16_t)(slot+1u);
         else file->first_slot=(uint16_t)(slot+1u);
         file->last_slot=(uint16_t)(slot+1u);
-        uint32_t bytes=record_size(v,d),needed=(bytes+v->g.block-1u)/v->g.block;
-        if(bytes>v->g.extent)return IFS_FS_CORRUPT;
-        for(unsigned k=0;k<(v->g.wide?8u:16u);k++){
-            unsigned block=pointer(v,d,k);
-            if(!block)continue;
-            if(k>=needed||k>=v->g.pointers)return IFS_FS_UNSUPPORTED;
-            if(block<v->g.dir_blocks||block>=v->g.blocks||bit(v->allocated,block))return IFS_FS_CORRUPT;
-            mark(v->allocated,block,1);v->used++;
-        }
-        uint32_t end=ext*v->g.extent+bytes;
+        rc=claim_blocks(v,slot,d);if(rc)return rc;
+        uint32_t end=ext*v->g.extent+record_size(v,d);
         if(end>file->size)file->size=end;
     }
     if(v->g.os==CPM3)for(unsigned slot=0;slot<v->g.slots;slot++){
@@ -428,7 +462,7 @@ static int decode(Volume *v)
         if(d[12]&31u)return IFS_FS_CORRUPT;
         char name[13];rc=native_name(d,name);if(rc)return rc;
         File *file=find_file(v,d[0]-16u,name);
-        if(!file||file->password_slot)return IFS_FS_CORRUPT;
+        if(!file||file->password_slot)return record_error(v,slot,"orphan or duplicate password record",d[0],IFS_FS_CORRUPT);
         file->password_slot=(uint16_t)(slot+1u);
     }
     /* Missing physical extents and allocation pointers represent zero
@@ -453,6 +487,10 @@ static int decode(Volume *v)
         v->ds_owner=f+1u;v->ds_bytes=bytes;
     }
     return IFS_FS_OK;
+}
+static int decode(Volume *v)
+{
+    int rc=data_read(v,0,v->dir,dir_bytes(&v->g));return rc?rc:decode_cached(v);
 }
 static int load(const IfsFsHostRuntimeV2 *h,Volume **out)
 {
@@ -801,6 +839,69 @@ static void begin_rollback(Volume *v)
     if(v->ds_bytes)copy(v->rollback_ds,v->ds,v->ds_bytes);
     v->rollback_ready=1;v->stale=1;
 }
+/* Publish only changed native sectors. Verify every written span through
+ * the host before advancing the durable metadata barrier. The rollback
+ * snapshot still covers the entire old directory and DateStamper file. */
+static int write_changed(Volume *v,uint64_t base,const uint8_t *old,const uint8_t *now,unsigned bytes)
+{
+    uint8_t verify[MAX_BLOCK];
+    for(unsigned at=0;at<bytes;){
+        unsigned n=bytes-at;if(n>v->g.sector)n=v->g.sector;
+        if(!equal(old+at,now+at,n)){
+            /* Coalesce adjacent changed sectors on linear media, bounded
+             * by the verification buffer. Common handles host alignment. */
+            if(v->g.linear)while(at+n<bytes&&n<sizeof verify){
+                unsigned more=bytes-at-n;if(more>v->g.sector)more=v->g.sector;
+                if(more>sizeof verify-n||equal(old+at+n,now+at+n,more))break;
+                n+=more;
+            }
+            int rc=data_write(v,base+at,now+at,n);if(rc)return rc;
+            rc=data_read(v,base+at,verify,n);if(rc)return rc;
+            if(!equal(verify,now+at,n))return IFS_FS_CORRUPT;
+        }
+        at+=n;
+    }
+    return IFS_FS_OK;
+}
+/* Namespace topology changes rebuild the index from the verified new
+ * directory bytes, not from another media read. Stable identities and
+ * extent groups take an exact allocation delta, retaining both indices.
+ * Failed accounting leaves the mount stale and repair rebuilds from disk. */
+static int refresh_published(Volume *v,const uint8_t *dir,const uint8_t *dates)
+{
+    unsigned bytes=dir_bytes(&v->g);
+    uint8_t dirty[(MAX_SLOTS+7u)/8u];zero(dirty,sizeof dirty);
+    for(unsigned i=0;i<v->g.slots;i++){
+        const uint8_t *old=v->dir+i*32u,*now=dir+i*32u;
+        if(equal(old,now,32))continue;
+        if(!v->slot_owner[i]||!file_record(v,now)||!same_record(old,now)||
+           record_extent(now)/v->g.factor!=v->slot_group[i]||v->slot_owner[i]==v->ds_owner){
+            copy(v->dir,dir,bytes);return decode_cached(v);
+        }
+        int rc=validate_record(v,i,now);if(rc)return rc;
+        mark(dirty,v->slot_owner[i]-1u,1);
+    }
+    for(unsigned i=0;i<v->g.slots;i++){
+        const uint8_t *old=v->dir+i*32u,*now=dir+i*32u;
+        if(equal(old,now,32))continue;
+        for(unsigned k=0;k<v->g.pointers;k++){
+            unsigned b=pointer(v,old,k);if(b){mark(v->allocated,b,0);v->used--;}
+        }
+    }
+    for(unsigned i=0;i<v->g.slots;i++)if(!equal(v->dir+i*32u,dir+i*32u,32)){
+        int rc=claim_blocks(v,i,dir+i*32u);if(rc)return rc;
+    }
+    copy(v->dir,dir,bytes);
+    for(unsigned f=0;f<v->count;f++)if(bit(dirty,f)){
+        File *file=&v->files[f];file->size=0;
+        for(unsigned link=file->first_slot;link;link=v->next_slot[link-1u]){
+            unsigned i=link-1u;uint32_t end=v->slot_group[i]*v->g.extent+record_size(v,v->dir+i*32u);
+            if(end>file->size)file->size=end;
+        }
+    }
+    if(v->ds_owner)copy(v->ds,dates,v->ds_bytes);
+    return IFS_FS_OK;
+}
 static int publish_dates(Volume *v,const uint8_t *dir,const uint8_t *override,unsigned modified)
 {
     uint8_t dates[date_bytes(&v->g)];
@@ -830,12 +931,12 @@ static int publish_dates(Volume *v,const uint8_t *dir,const uint8_t *override,un
     begin_rollback(v);
     int rc=IFS_FS_OK;
     if(v->ds_owner&&!equal(v->ds,dates,v->ds_bytes)){
-        rc=data_write(v,(uint64_t)v->g.dir_blocks*v->g.block,dates,v->ds_bytes);
+        rc=write_changed(v,(uint64_t)v->g.dir_blocks*v->g.block,v->ds,dates,v->ds_bytes);
         if(!rc&&v->host->flush(v->host->context))rc=IFS_FS_IO_ERROR;
     }
-    if(!rc)rc=data_write(v,0,dir,v->g.slots*32u);
+    if(!rc)rc=write_changed(v,0,v->dir,dir,dir_bytes(&v->g));
     if(!rc&&v->host->flush(v->host->context))rc=IFS_FS_IO_ERROR;
-    if(!rc)rc=decode(v);
+    if(!rc)rc=refresh_published(v,dir,dates);
     if(!rc){v->stale=0;v->rollback_ready=0;discard_undo(v);v->generation++;}
     return rc;
 }
