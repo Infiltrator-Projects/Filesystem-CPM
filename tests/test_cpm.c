@@ -51,7 +51,7 @@ static void expect(const IfsFsCoreOpsV2*core,IfsFsHostRuntimeV2*h,struct context
  uint32_t variant=99;int rc=core->probe(h,&variant);if(rc!=want)fprintf(stderr,"probe expected %d got %d\n",want,rc);assert(rc==want&&variant==(want==0?1u:0u)&&!c->allocs);
 }
 int main(int argc,char **argv){
- assert(argc==2||argc==4||argc==3||argc==5);
+ assert(argc==2||argc==4||argc==3||argc==5||argc==6);
  if(argc==4){int fd=open(argv[3],O_RDONLY);assert(fd>=0&&read(fd,proof,LENGTH)==LENGTH&&!close(fd));}
  else for(unsigned i=0;i<LENGTH;i++)proof[i]=(uint8_t)(i*31u+i/7u);
  void *lib=dlopen(argv[1],RTLD_NOW|RTLD_LOCAL);assert(lib);
@@ -69,13 +69,43 @@ int main(int argc,char **argv){
  int hosted=(a->runtime_profiles&IFS_FS_PROFILE_HOSTED)!=0;
  assert(!!core->write==hosted&&!!vol->format==hosted);
  struct context c={.fd=-1,.bytes=SIZE};
- if(argc==3||argc==5){
+ if(argc==3||argc==5||argc==6){
   assert(hosted);if(argc==5)c.bytes=SIZE720;
+  if(argc==6)c.bytes=266752;
   c.fd=open(argv[2],O_CREAT|O_TRUNC|O_RDWR,0600);
   assert(c.fd>=0&&!ftruncate(c.fd,c.bytes));
  }
  if(argc==4){struct stat st;c.fd=open(argv[2],O_RDONLY);assert(c.fd>=0&&!fstat(c.fd,&st)&&st.st_size==SIZE);}
  IfsFsHostRuntimeV2 h={.abi_version=2,.structure_bytes=sizeof(h),.capabilities=IFS_FS_HOST_READ_ONLY,.volume_bytes=SIZE,.maximum_transfer_bytes=4096,.context=&c,.read_at=rd,.allocate=allocate,.release=release};
+ if(argc==6){
+  static const char diskdef[]="diskdef native-skew\nseclen 128\ntracks 80\nsectrk 26\nblocksize 1024\nmaxdir 64\nskew 6\nboottrk 2\noffset 512\nos 2.2\nend\n";
+  c.sector=512;h.logical_sector_bytes=h.physical_sector_bytes=512;h.volume_bytes=c.bytes;
+  h.capabilities=IFS_FS_HOST_EXCLUSIVE|IFS_FS_HOST_DURABLE;h.write_at=wr;h.flush=flush;
+  h.options_format_id="cpm";h.options_data=diskdef;h.options_bytes=sizeof(diskdef)-1;
+  assert(vol->format(&h,4,"",0)==0);
+  uint32_t variant=0;assert(core->probe(&h,&variant)==0&&variant==4);
+  void *v=NULL;IfsFsVolumeInfoV2 info={.structure_bytes=sizeof(info)};
+  assert(core->mount(&h,&v,&info)==0&&info.variant==4&&info.block_bytes==1024);
+  assert(core->create(v,"/20/RAW.BIN",IFS_FS_ENTRY_FILE)==0);
+  assert(core->write(v,"/20/RAW.BIN",0,proof,LENGTH)==0);
+  assert(core->read(v,"/20/RAW.BIN",0,actual,LENGTH)==0&&!memcmp(proof,actual,LENGTH));
+  uint64_t logical=0,first=0;IfsFsExtentV2 runs[5];uint32_t n;
+  while(logical<LENGTH){
+    assert(defrag->map(v,"/20/RAW.BIN",first,runs,5,&n)==0&&n);
+    for(unsigned i=0;i<n;i++){
+      assert(runs[i].logical_offset==logical&&runs[i].length<=128&&runs[i].length>0);
+      assert(pread(c.fd,actual,(size_t)runs[i].length,(off_t)runs[i].physical_offset)==(ssize_t)runs[i].length);
+      assert(!memcmp(actual,proof+logical,(size_t)runs[i].length));logical+=runs[i].length;
+    }first+=n;
+  }
+  assert(defrag->map(v,"/20/RAW.BIN",first,runs,5,&n)==IFS_FS_END&&!n);
+  assert(core->unmount(v)==0&&!c.allocs);
+  h.options_format_id=NULL;h.options_data=NULL;h.options_bytes=0;
+  assert(core->probe(&h,&variant)==IFS_FS_NOT_FOUND&&!variant);
+  assert(!close(c.fd));
+  FILE *expected=fopen(argv[3],"wb");assert(expected&&fwrite(proof,1,LENGTH,expected)==LENGTH&&!fclose(expected));
+  assert(!dlclose(lib));return 0;
+ }
  if(argc==5){
   c.sector=512;h.logical_sector_bytes=h.physical_sector_bytes=512;h.volume_bytes=c.bytes;
   h.capabilities=IFS_FS_HOST_EXCLUSIVE|IFS_FS_HOST_DURABLE;h.write_at=wr;h.flush=flush;
