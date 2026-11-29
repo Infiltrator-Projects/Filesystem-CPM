@@ -237,7 +237,7 @@ int main(int argc,char **argv){
       assert(core->write(v,"/00/SPARSE.BIN",4096,"B",1)==0);
       assert(vol->query(v,&info)==0);
       uint64_t sparse_free=info.free_bytes,sparse_moved=0;void *sparse_plan=NULL;
-      assert(defrag->plan(v,"/00/SPARSE.BIN",0,&sparse_plan)==0&&sparse_plan);
+      assert(defrag->plan(v,"/",0,&sparse_plan)==0&&sparse_plan);
       assert(defrag->execute(v,sparse_plan,&sparse_moved)==0&&sparse_moved==1025);
       assert(defrag->verify(v,sparse_plan)==0);defrag->release_plan(v,sparse_plan);
       IfsFsExtentV2 sparse_ext[3];uint32_t sparse_count;
