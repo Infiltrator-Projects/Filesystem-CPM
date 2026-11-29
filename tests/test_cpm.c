@@ -15,7 +15,7 @@
 #define LENGTH 17003u
 static uint8_t image[SIZE720],proof[LENGTH],actual[LENGTH];
 static uint8_t large[600u*1024u],large_read[600u*1024u];
-struct context{int fd,fail;unsigned sector,allocs,bytes;};
+struct context{int fd,fail;unsigned sector,allocs,bytes;const char *secret;};
 static int rd(void *p,uint64_t off,void *out,uint32_t n){
  struct context*c=p;assert(n&&n<=4096u&&!(off%c->sector)&&!(n%c->sector)&&off<=c->bytes&&n<=c->bytes-off);
  if(c->fail)return -1;
@@ -29,6 +29,13 @@ static int wr(void *p,uint64_t off,const void *in,uint32_t n){
  memcpy(image+off,in,n);return 0;
 }
 static int flush(void *p){struct context*c=p;return c->fd>=0?fsync(c->fd):0;}
+static int credential(void *ctx,const char *format,const char *scope,uint32_t purpose,void *out,uint32_t cap,uint32_t *n)
+{
+ struct context *c=ctx;
+ assert(!strcmp(format,"cpm")&&scope[0]=='/'&&(purpose==IFS_FS_CREDENTIAL_AUTH||purpose==IFS_FS_CREDENTIAL_NEW));
+ if(!c->secret||strlen(c->secret)>cap)return -1;
+ *n=(uint32_t)strlen(c->secret);memcpy(out,c->secret,*n);return 0;
+}
 static void *allocate(void*p,size_t n){struct context*c=p;void*m=malloc(n);if(m)c->allocs++;return m;}
 static void release(void*p,void*m){struct context*c=p;assert(m&&c->allocs);c->allocs--;free(m);}
 static void header(void){
@@ -237,7 +244,34 @@ int main(int argc,char **argv){
       assert(meta->get(v,"/03/DATE.BIN",&m)==0&&m.mode==0100444&&m.created_ns==INT64_C(1700000040000000000));
       m.mask=IFS_FS_META_SET_MODE;m.mode=0100666;m.attributes=0;
       assert(meta->set(v,"/03/DATE.BIN",&m)==0);
-      assert(core->remove(v,"/03/DATE.BIN")==0);
+      h.credential=credential;c.secret="ALPHA";
+      uint8_t mode=0xe0;
+      assert(meta->set_xattr(v,"/03/DATE.BIN","cpm.password",&mode,1,0)==0);
+      uint32_t modebytes=0;mode=0;
+      assert(meta->get_xattr(v,"/03/DATE.BIN","cpm.password",&mode,1,&modebytes)==0&&modebytes==1&&mode==0xe0);
+      assert(core->read(v,"/03/DATE.BIN",0,actual,3)==0&&!memcmp(actual,proof,3));
+      c.secret="WRONG";
+      assert(core->read(v,"/03/DATE.BIN",0,actual,3)==IFS_FS_ACCESS);
+      assert(core->write(v,"/03/DATE.BIN",0,"x",1)==IFS_FS_ACCESS);
+      assert(core->remove(v,"/03/DATE.BIN")==IFS_FS_ACCESS);
+      assert(core->rename(v,"/03/DATE.BIN","/02/SECRET.BIN")==IFS_FS_ACCESS);
+      c.secret="ALPHA";
+      assert(core->rename(v,"/03/DATE.BIN","/02/SECRET.BIN")==0);
+      assert(core->unmount(v)==0&&!c.allocs);
+      h.credential=NULL;
+      assert(core->mount(&h,&v,&info)==0&&v);
+      assert(core->read(v,"/02/SECRET.BIN",0,actual,3)==IFS_FS_ACCESS);
+      h.credential=credential;
+      assert(core->read(v,"/02/SECRET.BIN",0,actual,3)==0&&!memcmp(actual,proof,3));
+      mode=0;assert(meta->set_xattr(v,"/02/SECRET.BIN","cpm.password",&mode,1,0)==0);
+      h.credential=NULL;assert(core->read(v,"/02/SECRET.BIN",0,actual,3)==0);
+      h.credential=credential;mode=0x80;
+      assert(meta->set_xattr(v,"/","cpm.password",&mode,1,0)==0);
+      c.secret="WRONG";assert(vol->set_label(v,"DENIED")==IFS_FS_ACCESS);
+      c.secret="ALPHA";assert(vol->set_label(v,"PROTECTED")==0);
+      mode=0;assert(meta->set_xattr(v,"/","cpm.password",&mode,1,0)==0);
+      h.credential=NULL;c.secret=NULL;
+      assert(core->remove(v,"/02/SECRET.BIN")==0);
       assert(core->unmount(v)==0&&!c.allocs);
       h.capabilities=IFS_FS_HOST_READ_ONLY;h.write_at=NULL;h.flush=NULL;
     }
