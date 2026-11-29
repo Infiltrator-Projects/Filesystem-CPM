@@ -69,7 +69,7 @@ static int native_name(const uint8_t *d,char *name)
         if(field&&used)name[n++]='.';
         for(unsigned i=0;i<used;i++){
             unsigned c=d[start+i]&127u;
-            if(!valid_char(c))return IFS_FS_UNSUPPORTED;
+            if(!valid_char(c)&&!(c==' '&&(field||i)))return IFS_FS_UNSUPPORTED;
             name[n++]=upper((char)c);
         }
     }
@@ -85,12 +85,12 @@ static int build_geometry(Geometry *g,uint64_t bytes,uint32_t sector,uint32_t tr
                           uint32_t sectors,uint32_t block,uint32_t slots,uint32_t boot,
                           uint32_t offset,uint32_t os,uint32_t factor,uint32_t reserved)
 {
-    uint64_t medium_end=(uint64_t)offset+(uint64_t)tracks*sectors*sector;
     if(sector<128||sector>MAX_BLOCK||(sector&(sector-1))||
        block<1024||block>MAX_BLOCK||(block&(block-1))||block%sector||
-       !tracks||!sectors||sectors>256||!slots||slots>MAX_SLOTS||boot>=tracks||
-       medium_end>UINT32_MAX||bytes<medium_end)
+       !tracks||!sectors||sectors>256||!slots||slots>MAX_SLOTS||boot>=tracks)
         return IFS_FS_UNSUPPORTED;
+    uint64_t medium_end=(uint64_t)offset+(uint64_t)tracks*sectors*sector;
+    if(medium_end>UINT32_MAX||bytes<medium_end)return IFS_FS_UNSUPPORTED;
     uint64_t base=(uint64_t)offset+(uint64_t)boot*sectors*sector;
     uint32_t blocks=(uint32_t)((medium_end-base)/block),dir_blocks=(slots*32u+block-1u)/block;
     if(reserved>dir_blocks)dir_blocks=reserved;
@@ -672,11 +672,11 @@ static int encode_path(Volume *v,const char *path,unsigned *user,uint8_t name[11
     unsigned n=0,ext=0;int dot=0;
     for(const char *p=path+4;*p;p++) {
         if(*p=='.'&&!dot&&n){dot=1;continue;}
-        if(!valid_char((unsigned char)*p))return IFS_FS_INVALID;
+        if(!valid_char((unsigned char)*p)&&!(*p==' '&&(dot||n)))return IFS_FS_INVALID;
         if(!dot){if(n==8)return IFS_FS_INVALID;name[n++]=(uint8_t)upper(*p);}
         else {if(ext==3)return IFS_FS_INVALID;name[8+ext++]=(uint8_t)upper(*p);}
     }
-    return n&&(!dot||ext)?IFS_FS_OK:IFS_FS_INVALID;
+    return n&&name[n-1]!=' '&&(!dot||(ext&&name[8+ext-1]!=' '))?IFS_FS_OK:IFS_FS_INVALID;
 }
 static int protected_file(Volume *v,File *f)
 {
