@@ -87,7 +87,7 @@ jobs:
           end
           EOF
           fsck.cpm -n -f native-skew build/skew.img
-          cpmcp -f native-skew build/skew.img 20:raw.bin build/skew-restored.bin
+          cpmcp -f native-skew build/skew.img 3:raw.bin build/skew-restored.bin
           cmp build/skew-expected.bin build/skew-restored.bin
           rm diskdefs
       - name: Sanitizer qualification
