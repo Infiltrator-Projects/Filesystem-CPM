@@ -22,6 +22,8 @@ typedef struct {
     uint8_t *bytes;
     unsigned size,sector,reads,writes,events,fail,live,peak;
     const char *definition,*secret;
+    unsigned logged;
+    char diagnostic[128];
 } Medium;
 static const IfsFsCoreOpsV2 *core;
 static const IfsFsVolumeOpsV2 *vol;
@@ -51,6 +53,10 @@ static int credential(void *ctx,const char *format,const char *scope,uint32_t pu
     Medium *m=ctx;assert(!strcmp(format,"cpm")&&scope[0]=='/'&&(purpose==IFS_FS_CREDENTIAL_AUTH||purpose==IFS_FS_CREDENTIAL_NEW));
     if(!m->secret||strlen(m->secret)>cap)return -1;
     *n=(uint32_t)strlen(m->secret);memcpy(out,m->secret,*n);return 0;
+}
+static void diagnostic(void *ctx,uint32_t severity,const char *message)
+{
+    Medium *m=ctx;(void)severity;++m->logged;snprintf(m->diagnostic,sizeof m->diagnostic,"%s",message);
 }
 static Medium media(unsigned size,unsigned sector,const char *def)
 {
@@ -297,6 +303,77 @@ static void geometry_resources(void)
     puts("PASS: skewed raw region with 4096-byte host sectors, carrier sentinels and 8192-slot geometry");
 }
 
+
+/* A raw linear fixture places the first block well away from the first
+ * available block. The successor should be selected rather than block 2.
+ * A blocked successor exercises the equally close predecessor. */
+static void locality_and_diagnostics(void)
+{
+    for(unsigned obstruct=0;obstruct<2;obstruct++){
+        Medium m=media(SMALL,512,NULL);manual_image(&m);
+        uint8_t *d=m.bytes+4608;d[13]=0;d[15]=8;d[16]=120;
+        uint8_t expected[2048];pattern(expected,sizeof expected,718);
+        memcpy(m.bytes+4608+120*1024,expected,1024);
+        if(obstruct){memset(d+32,0,32);d[32]=2;memcpy(d+33,"BLOCK   DAT",11);d[47]=8;d[48]=121;}
+        IfsFsHostRuntimeV2 h=runtime(&m,0);h.capabilities|=IFS_FS_HOST_LOG;h.log=diagnostic;
+        void *v=mount(&h);m.writes=0;
+        OK(core->write(v,"/05/EXTERN.BIN",1024,expected+1024,1024));
+        assert(d[17]==(obstruct?119:121));payload(v,"/05/EXTERN.BIN",expected,sizeof expected);
+        raw_oracle(&m,v);integrity(v);
+        /* Conflicting ownership on actual medium, not only in RAM. */
+        uint8_t saved=d[17];d[17]=d[16];uint64_t errors=0;
+        assert(vol->check(v,0,&errors)==IFS_FS_CORRUPT&&errors==1);
+        assert(m.logged&&strstr(m.diagnostic,"slot 0")&&strstr(m.diagnostic,"duplicate allocation block 120"));
+        d[17]=saved;integrity(v);
+        /* A valid external change is not the same as a valid mounted cache. */
+        d[9]^=0x80;assert(vol->check(v,0,&errors)==IFS_FS_CORRUPT&&errors==1);
+        assert(strstr(m.diagnostic,"mounted state differs"));d[9]^=0x80;
+        close_media(&m,v);
+    }
+    puts("PASS: contiguous successor, nearby predecessor, exact corruption coordinates and cache/media divergence");
+}
+/* Native 8192-slot fixture: raw names are generated independently of the
+ * provider's hashes. Probe every name, reuse a slot, and check that changing
+ * one record publishes only its sector, rather than the 256 KiB directory. */
+static void directory_intelligence(void)
+{
+    const char def[]="diskdef independent\nseclen 512\ntracks 256\nsectrk 32\nblocksize 4096\nmaxdir 8192\nskew 0\nboottrk 1\nos 3\nend\n";
+    Medium m=media(4194304,512,def);IfsFsHostRuntimeV2 h=runtime(&m,0);
+    OK(vol->format(&h,4,NULL,0));
+    const unsigned base=16384,slots=8192;
+    for(unsigned i=0;i<slots-1;i++){
+        uint8_t *d=m.bytes+base+i*32u;char name[12];
+        snprintf(name,sizeof name,"F%07u",i);memset(d,0,32);d[0]=(uint8_t)(i%16u);
+        memcpy(d+1,name,8);memset(d+9,' ',3);
+    }
+    void *v=mount(&h);
+    for(unsigned i=0;i<slots-1;i++){
+        char p[24];snprintf(p,sizeof p,"/%02u/F%07u",i%16u,i);assert(!length(v,p));
+    }
+    OK(core->create(v,"/00/LAST.DAT",1));
+    assert(core->create(v,"/00/EXCESS",1)==IFS_FS_NO_SPACE);
+    uint8_t data[4096],changed[4096];pattern(data,sizeof data,619);pattern(changed,sizeof changed,718);
+    OK(core->write(v,"/00/LAST.DAT",0,data,sizeof data));
+    unsigned previous=m.bytes[base+(slots-1)*32u+16]+256u*m.bytes[base+(slots-1)*32u+17];
+    assert(previous>=64);
+    m.reads=m.writes=0;
+    OK(core->write(v,"/00/LAST.DAT",0,changed,sizeof changed));
+    unsigned reads=m.reads,writes=m.writes;
+    unsigned target=m.bytes[base+(slots-1)*32u+16]+256u*m.bytes[base+(slots-1)*32u+17];
+    assert(target!=previous&&target>=64);
+    assert(!memcmp(m.bytes+base+target*4096u,changed,sizeof changed));
+    /* One full allocation block plus one directory sector, not 512
+     * directory sectors; Common can group the eight data sectors. */
+    assert(writes<=3&&reads<=4);
+    payload(v,"/00/LAST.DAT",changed,sizeof changed);integrity(v);
+    OK(core->remove(v,"/07/F0000007"));
+    OK(core->rename(v,"/00/LAST.DAT","/07/RENAMED.DAT"));
+    OK(core->create(v,"/07/F0000007",1));assert(!length(v,"/07/F0000007"));
+    OK(core->unmount(v));v=mount(&h);payload(v,"/07/RENAMED.DAT",changed,sizeof changed);integrity(v);
+    close_media(&m,v);
+    printf("PASS: 8191 indexed filenames, directory exhaustion/reuse and rename; stable-extent overwrite %u reads / %u writes\n",reads,writes);
+}
+
 static char *slurp(const char *p,unsigned *n)
 {
     FILE *f=fopen(p,"rb");assert(f&&!fseek(f,0,SEEK_END));long bytes=ftell(f);assert(bytes>=0&&bytes<100000000);rewind(f);
@@ -342,6 +419,8 @@ int main(int argc,char **argv)
     else if(argc==3&&!strcmp(argv[2],"--stress")){
         assert(hosted);for(unsigned i=0;i<4;i++)model_run(50000,0x8392ab17u+i*7919u,i%2?4096:512);
         puts("PASS: 200000 independent model operations");
+    }else if(argc==3&&!strcmp(argv[2],"--intelligence")){
+        assert(hosted);locality_and_diagnostics();directory_intelligence();
     }else if(argc==3&&!strcmp(argv[2],"--metrics")){
         assert(hosted);geometry_resources();
     }else if(argc==3&&!strcmp(argv[2],"--concurrent")){
@@ -350,7 +429,7 @@ int main(int argc,char **argv)
         for(unsigned i=0;i<8;i++)assert(!pthread_join(threads[i],NULL));
         puts("PASS: eight concurrent independent mounts, 16000 operations");
     }else{
-        assert(argc==2);reader();if(hosted){model_run(1000,1234567,512);model_run(1000,0x221193u,4096);dates_and_credentials();sparse_and_capacity();faults();full_disk();geometry_resources();}
+        assert(argc==2);reader();if(hosted){model_run(1000,1234567,512);model_run(1000,0x221193u,4096);dates_and_credentials();sparse_and_capacity();faults();full_disk();geometry_resources();locality_and_diagnostics();directory_intelligence();}
         puts("PASS: independent native CP/M qualification");
     }
     assert(!dlclose(lib));return 0;
