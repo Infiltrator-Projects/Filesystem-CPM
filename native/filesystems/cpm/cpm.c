@@ -25,7 +25,7 @@ typedef struct {
     uint8_t dir[SLOTS*32u], allocated[BLOCKS];
     File files[SLOTS];
     uint32_t count, used;
-    unsigned stale, special;
+    unsigned stale, special, label_slot;
     uint64_t generation;
     void *plan;
 } Volume;
@@ -68,6 +68,9 @@ static int geometry(const IfsFsHostRuntimeV2 *h)
     /* CP/M has no universal signature. Require the documented JCE
      * CP/M/DSK extension, which explicitly identifies the boot spec at
      * byte 128. A plausible unmarked raw directory is not sufficient. */
+    /* A standard Amstrad boot spec is also self-identifying within
+     * this exact profile. The JCE extension is not mandatory. */
+    if(equal(b,spec,sizeof(spec)))return IFS_FS_OK;
     if((b[0]!=0xe9u&&b[0]!=0xebu)||
        !equal(b+0x2b,(const uint8_t*)"CP/M",4)||
        !equal(b+0x33,(const uint8_t*)"DSK",3)||
@@ -85,12 +88,19 @@ static int decode(Volume *v)
     int rc=ifs_fs_host_read_bytes_v2(v->host,BASE,v->dir,sizeof(v->dir));
     if(rc)return rc;
     zero(v->allocated,sizeof(v->allocated));zero(v->files,sizeof(v->files));
-    v->count=0;v->special=0;
+    v->count=0;v->special=0;v->label_slot=0;
     v->allocated[0]=v->allocated[1]=1;v->used=DIRECTORY_BLOCKS;
     for(unsigned slot=0;slot<SLOTS;slot++){
         const uint8_t *d=v->dir+slot*32u;
         if(d[0]==0xe5u)continue;
-        if(d[0]==0x20u||d[0]==0x21u){v->special=1;continue;}
+        if(d[0]==0x20u){
+            if(v->label_slot)return IFS_FS_CORRUPT;
+            v->label_slot=slot+1u;
+            /* Password-protected labels cannot be mutated safely. */
+            if(d[12]&0x80u)v->special=1;
+            continue;
+        }
+        if(d[0]==0x21u){v->special=1;continue;}
         /* Password records and high user IDs have different semantics;
          * refusing the volume avoids exposing password-protected files. */
         if(d[0]>15u)return IFS_FS_UNSUPPORTED;
@@ -122,6 +132,7 @@ static int decode(Volume *v)
     }
     /* Missing physical extents and allocation pointers represent zero
      * records in CP/M random-record files, not allocated disk blocks. */
+    for(unsigned f=0;f<v->count;f++)if(v->files[f].user==0&&same(v->files[f].name,"!!!TIME&.DAT"))v->special=1;
     return IFS_FS_OK;
 }
 static int load(const IfsFsHostRuntimeV2 *h,Volume **out)
@@ -433,13 +444,21 @@ static int sync_volume(void *volume)
 static int format(const IfsFsHostRuntimeV2 *h,uint32_t variant,const char *label,uint32_t flags)
 {
     if(!ifs_fs_host_v2_valid(h)||flags)return IFS_FS_INVALID;
-    if(variant!=PROFILE||h->volume_bytes!=IMAGE_BYTES||(label&&*label))return IFS_FS_UNSUPPORTED;
+    if(variant!=PROFILE||h->volume_bytes!=IMAGE_BYTES)return IFS_FS_UNSUPPORTED;
+    unsigned label_len=0;
+    if(label)while(label[label_len]){
+        if(label_len>=11||(label[label_len]!=' '&&!valid_char((unsigned char)label[label_len])))return IFS_FS_INVALID;
+        label_len++;
+    }
     if(h->capabilities&IFS_FS_HOST_READ_ONLY)return IFS_FS_ACCESS;
     uint8_t boot[512],dir[SLOTS*32];zero(boot,sizeof(boot));
     static const uint8_t spec[8]={0,0,40,9,2,1,3,2};
     boot[0]=0xeb;copy(boot+0x2b,"CP/M",4);copy(boot+0x33,"DSK",3);
     copy(boot+0x7c,"CP/M",4);copy(boot+128,spec,8);
     for(unsigned i=0;i<sizeof(dir);i++)dir[i]=0xe5;
+    if(label_len){zero(dir,32);dir[0]=0x20;dir[12]=1;
+        for(unsigned i=0;i<11;i++)dir[i+1]=(uint8_t)(i<label_len?upper(label[i]):' ');
+    }
     /* Invalidate the old identity before replacing allocation metadata. */
     uint8_t invalid[512];zero(invalid,sizeof(invalid));
     int rc=ifs_fs_host_write_bytes_v2(h,0,invalid,sizeof(invalid));
@@ -558,7 +577,7 @@ static void release_plan(void *volume,void *plan)
 static int default_profile(IfsFsFormatProfileV2 *p)
 {
     if(!p||p->structure_bytes<sizeof(*p))return IFS_FS_INVALID;
-    *p=(IfsFsFormatProfileV2){.structure_bytes=sizeof(*p),.flags=IFS_FS_FORMAT_REQUIRE_CHECK,
+    *p=(IfsFsFormatProfileV2){.structure_bytes=sizeof(*p),.flags=IFS_FS_FORMAT_REQUIRE_CHECK|IFS_FS_FORMAT_ACCEPTS_LABEL,
         .format_variant=PROFILE,.probe_variant=PROFILE,.exact_block_bytes=BLOCK,
         .layout=IFS_FS_LAYOUT_MULTI_EXTENT,.minimum_bytes=IMAGE_BYTES,
         .recommended_bytes=IMAGE_BYTES,.maximum_bytes=IMAGE_BYTES};
@@ -579,6 +598,44 @@ static const IfsFsDefragOpsV2 defrag_ops={
  ,.plan=plan_file,.execute=execute_plan,.verify=verify_plan,.release_plan=release_plan
 #endif
 };
+/* CP/M Plus disk label is an 11-character padded native directory
+ * record (status 0x20, extent bit zero indicates label presence).
+ * Do not confuse it with the filename extension or a DOS boot label. */
+static int volume_label(void *volume,char *out,uint32_t cap,uint32_t *written)
+{
+    if(!written)return IFS_FS_INVALID;
+    *written=0;Volume *v=volume;if(!v||!out||!cap)return IFS_FS_INVALID;
+    if(v->stale)return IFS_FS_BUSY;
+    unsigned n=0;
+    const uint8_t *d=v->label_slot?v->dir+(v->label_slot-1u)*32u:NULL;
+    if(d&&(d[12]&1u)){
+        n=11;while(n&&(d[n]&127u)==' ')n--;
+    }
+    if(n>=cap)return IFS_FS_NO_SPACE;
+    for(unsigned i=0;i<n;i++)out[i]=(char)(d[i+1]&127u);
+    out[n]=0;*written=n;return IFS_FS_OK;
+}
+#ifndef IFS_FREESTANDING
+static int set_volume_label(void *volume,const char *label)
+{
+    Volume *v=volume;int rc=writable(v);if(rc)return rc;
+    if(!label)return IFS_FS_INVALID;
+    unsigned n=0;while(label[n]){
+        if(n>=11||((unsigned char)label[n]!=' '&&!valid_char((unsigned char)label[n])))return IFS_FS_INVALID;
+        n++;
+    }
+    if(!n&&!v->label_slot)return IFS_FS_OK;
+    uint8_t dir[sizeof(v->dir)];copy(dir,v->dir,sizeof(dir));
+    unsigned slot=v->label_slot?v->label_slot-1u:SLOTS;
+    if(slot==SLOTS)for(slot=0;slot<SLOTS&&dir[slot*32]!=0xe5;slot++){}
+    if(slot==SLOTS)return IFS_FS_NO_SPACE;
+    uint8_t *d=dir+slot*32;
+    if(!v->label_slot){zero(d,32);d[0]=0x20;}
+    for(unsigned i=0;i<11;i++)d[i+1]=(uint8_t)(i<n?upper(label[i]):' ');
+    if(n)d[12]|=1u;else d[12]&=(uint8_t)~1u;
+    return publish(v,dir);
+}
+#endif
 static int check_volume(void *volume,uint32_t flags,uint64_t *errors)
 {
     Volume *v=volume;if(!v||!errors||flags)return IFS_FS_INVALID;
@@ -602,13 +659,13 @@ static const IfsFsCoreOpsV2 core={
 #endif
 };
 static const IfsFsVolumeOpsV2 volume_ops={
- .header={2,sizeof(IfsFsVolumeOpsV2),IFS_FS_GROUP_VOLUME,0,IFS_FS_VOLUME_QUERY|IFS_FS_VOLUME_CHECK
+ .header={2,sizeof(IfsFsVolumeOpsV2),IFS_FS_GROUP_VOLUME,0,IFS_FS_VOLUME_QUERY|IFS_FS_VOLUME_CHECK|IFS_FS_VOLUME_LABEL_GET
 #ifndef IFS_FREESTANDING
- |IFS_FS_VOLUME_FORMAT|IFS_FS_VOLUME_SYNC
+ |IFS_FS_VOLUME_FORMAT|IFS_FS_VOLUME_SYNC|IFS_FS_VOLUME_LABEL_SET
 #endif
- },.query=query_volume,.check=check_volume
+ },.query=query_volume,.check=check_volume,.label=volume_label
 #ifndef IFS_FREESTANDING
- ,.format=format,.sync=sync_volume
+ ,.format=format,.sync=sync_volume,.set_label=set_volume_label
 #endif
 };
 static const IfsFsGroupHeaderV2 *group(uint32_t id,uint32_t min,uint32_t max)
