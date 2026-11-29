@@ -28,7 +28,7 @@ typedef struct {
     uint16_t slot_owner[MAX_SLOTS],slot_group[MAX_SLOTS];
     File files[MAX_SLOTS];
     uint32_t count, used;
-    unsigned stale, special, label_slot;
+    unsigned stale, special, label_slot, dated;
     uint64_t generation;
     void *plan;
 } Volume;
@@ -128,7 +128,7 @@ static int decode(Volume *v)
     if(rc)return rc;
     zero(v->allocated,sizeof(v->allocated));zero(v->files,sizeof(v->files));
     zero(v->slot_owner,sizeof(v->slot_owner));zero(v->slot_group,sizeof(v->slot_group));
-    v->count=0;v->special=0;v->label_slot=0;
+    v->count=0;v->special=0;v->label_slot=0;v->dated=0;
     for(unsigned i=0;i<v->g.dir_blocks;i++)v->allocated[i]=1;
     v->used=v->g.dir_blocks;
     for(unsigned slot=0;slot<v->g.slots;slot++){
@@ -141,7 +141,7 @@ static int decode(Volume *v)
             if(d[12]&0x80u)v->special=1;
             continue;
         }
-        if(d[0]==0x21u){v->special=1;continue;}
+        if(d[0]==0x21u){if(slot%4u!=3u)return IFS_FS_CORRUPT;v->dated=1;continue;}
         /* Password records and high user IDs have different semantics;
          * refusing the volume avoids exposing password-protected files. */
         if(d[0]>15u)return IFS_FS_UNSUPPORTED;
@@ -240,6 +240,58 @@ static int resolve(Volume *v,const char *path,unsigned *user,File **file)
         if(v->files[i].user==*user&&same(v->files[i].name,name)){*file=&v->files[i];return IFS_FS_OK;}
     return IFS_FS_NOT_FOUND;
 }
+/* Native CP/M Plus date entries cover three preceding directory
+ * records. The first four bytes encode creation or access, the next
+ * four modification; the final two are password/reserved data.
+ * CP/M stores local civil time without a zone. Common has no timezone
+ * callback, so conversion uses a documented UTC convention. */
+static const uint8_t *stamp(const Volume *v,unsigned slot)
+{
+    unsigned date=slot|3u;
+    if(slot%4u==3u||date>=v->g.slots||v->dir[date*32u]!=0x21u)return NULL;
+    return v->dir+date*32u+1u+(slot%4u)*10u;
+}
+static int stamp_time(const uint8_t *p,int64_t *out)
+{
+    unsigned days=(unsigned)p[0]|((unsigned)p[1]<<8);
+    unsigned hour=(p[2]>>4)*10u+(p[2]&15u),min=(p[3]>>4)*10u+(p[3]&15u);
+    if(!days){if(p[2]||p[3])return IFS_FS_CORRUPT;*out=0;return IFS_FS_OK;}
+    if((p[2]&15u)>9||(p[3]&15u)>9||hour>23||min>59)return IFS_FS_CORRUPT;
+    *out=((INT64_C(2922)+days-1)*86400+hour*3600+min*60)*INT64_C(1000000000);
+    return IFS_FS_OK;
+}
+static uint32_t attributes(Volume *v,File *f)
+{
+    uint32_t bits=0;unsigned owner=(unsigned)(f-v->files)+1u;
+    for(unsigned i=0;i<v->g.slots;i++)if(v->slot_owner[i]==owner){
+        const uint8_t *d=v->dir+i*32u;
+        for(unsigned j=0;j<4;j++)if(d[1+j]&128u)bits|=1u<<j;
+        for(unsigned j=0;j<3;j++)if(d[9+j]&128u)bits|=1u<<(8+j);
+    }
+    return bits;
+}
+static int get_metadata(void *volume,const char *path,IfsFsMetadataV2 *m)
+{
+    Volume *v=volume;unsigned u;File *f;
+    if(!m||m->structure_bytes<sizeof(*m))return IFS_FS_INVALID;
+    int rc=resolve(v,path,&u,&f);if(rc)return rc;
+    *m=(IfsFsMetadataV2){.structure_bytes=sizeof(*m),.mask=IFS_FS_META_GET_MODE,
+        .mode=f?0100666u:0040555u};
+    if(!f)return IFS_FS_OK;
+    m->attributes=attributes(v,f);if(m->attributes&256u)m->mode&=~0222u;
+    unsigned first=v->g.slots,lowest=MAX_EXTENTS;
+    for(unsigned i=0;i<v->g.slots;i++)if(v->slot_owner[i]==(unsigned)(f-v->files)+1u&&v->slot_group[i]<lowest){
+        first=i;lowest=v->slot_group[i];
+    }
+    const uint8_t *p=first<v->g.slots?stamp(v,first):NULL;
+    if(p){
+        int64_t ca,modified;rc=stamp_time(p,&ca);if(!rc)rc=stamp_time(p+4,&modified);if(rc)return rc;
+        int creation=!v->label_slot||(v->dir[(v->label_slot-1u)*32u+12]&16u);
+        if(creation)m->created_ns=ca;else m->accessed_ns=ca;
+        m->modified_ns=modified;m->mask|=IFS_FS_META_GET_TIMES;
+    }
+    return IFS_FS_OK;
+}
 static int entry(IfsFsEntryV2 *e,const char *name,uint32_t type,uint64_t size)
 {
     if(!e||e->structure_bytes<sizeof(*e)||!e->name)return IFS_FS_INVALID;
@@ -252,7 +304,7 @@ static void area(unsigned user,char name[3]){name[0]=(char)('0'+user/10);name[1]
 static int stat_path(void *volume,const char *path,IfsFsEntryV2 *e)
 {
     unsigned user;File *f;int rc=resolve(volume,path,&user,&f);if(rc)return rc;
-    if(f)return entry(e,f->name,IFS_FS_ENTRY_FILE,f->size);
+    if(f){rc=entry(e,f->name,IFS_FS_ENTRY_FILE,f->size);if(!rc)e->attributes=attributes(volume,f);return rc;}
     if(user==16u)return entry(e,"/",IFS_FS_ENTRY_DIRECTORY,0);
     char name[3];area(user,name);return entry(e,name,IFS_FS_ENTRY_DIRECTORY,0);
 }
@@ -267,7 +319,7 @@ static int list_path(void *volume,const char *path,uint32_t index,IfsFsEntryV2 *
         char name[3];area(index,name);return entry(e,name,IFS_FS_ENTRY_DIRECTORY,0);
     }
     for(unsigned i=0;i<v->count;i++)if(v->files[i].user==user){
-        if(!index)return entry(e,v->files[i].name,IFS_FS_ENTRY_FILE,v->files[i].size);
+        if(!index){rc=entry(e,v->files[i].name,IFS_FS_ENTRY_FILE,v->files[i].size);if(!rc)e->attributes=attributes(v,&v->files[i]);return rc;}
         index--;
     }
     return IFS_FS_END;
@@ -362,6 +414,68 @@ static int publish(Volume *v,const uint8_t *dir)
     if(!rc){v->stale=0;v->generation++;}
     return rc;
 }
+static uint8_t *mutable_stamp(Volume *v,uint8_t *dir,unsigned slot)
+{
+    unsigned date=slot|3u;
+    if(slot%4u==3u||date>=v->g.slots||dir[date*32u]!=0x21u)return NULL;
+    return dir+date*32u+1u+(slot%4u)*10u;
+}
+static int encode_time(int64_t ns,uint8_t *p)
+{
+    if(!ns){zero(p,4);return IFS_FS_OK;}
+    int64_t sec=ns/INT64_C(1000000000);
+    if(ns<0||sec<INT64_C(2922)*86400)return IFS_FS_INVALID;
+    uint64_t days=(uint64_t)sec/86400-2922+1;
+    if(days>65535)return IFS_FS_INVALID;
+    unsigned hour=(unsigned)(sec/3600%24),min=(unsigned)(sec/60%60);
+    p[0]=(uint8_t)days;p[1]=(uint8_t)(days>>8);
+    p[2]=(uint8_t)((hour/10)*16+hour%10);p[3]=(uint8_t)((min/10)*16+min%10);
+    return IFS_FS_OK;
+}
+static void clear_stamp(Volume *v,uint8_t *dir,unsigned slot)
+{uint8_t *p=mutable_stamp(v,dir,slot);if(p)zero(p,10);}
+static int update_stamp(Volume *v,uint8_t *dir,unsigned slot,const uint8_t *old,int fresh)
+{
+    uint8_t *p=mutable_stamp(v,dir,slot);if(!p)return IFS_FS_OK;
+    if(old)copy(p,old,10);else zero(p,10);
+    if(v->host->realtime_ns){
+        uint64_t now=v->host->realtime_ns(v->host->context);
+        if(now>INT64_MAX)return IFS_FS_INVALID;
+        if(fresh){int rc=encode_time((int64_t)now,p);if(rc)return rc;}
+        return encode_time((int64_t)now,p+4);
+    }
+    return IFS_FS_OK;
+}
+static int set_metadata(void *volume,const char *path,const IfsFsMetadataV2 *m)
+{
+    Volume *v=volume;int rc=writable(v);if(rc)return rc;
+    if(!m||m->structure_bytes<sizeof(*m)||!m->mask||
+       (m->mask&~(IFS_FS_META_SET_MODE|IFS_FS_META_SET_TIMES)))return IFS_FS_INVALID;
+    unsigned u;File *f;rc=resolve(v,path,&u,&f);if(rc)return rc;if(!f)return IFS_FS_UNSUPPORTED;
+    if((m->mask&IFS_FS_META_SET_MODE)&&((m->mode&0170000u)!=0100000u||m->owner||m->group))return IFS_FS_UNSUPPORTED;
+    if(m->mask&IFS_FS_META_SET_TIMES){
+        if(!v->dated||m->changed_ns)return IFS_FS_UNSUPPORTED;
+        int creation=!v->label_slot||(v->dir[(v->label_slot-1u)*32u+12]&16u);
+        if((creation&&m->accessed_ns)||(!creation&&m->created_ns))return IFS_FS_UNSUPPORTED;
+    }
+    uint8_t dir[sizeof(v->dir)];copy(dir,v->dir,sizeof(dir));
+    for(unsigned i=0;i<v->g.slots;i++)if(v->slot_owner[i]==(unsigned)(f-v->files)+1u){
+        uint8_t *d=dir+i*32u;
+        if(m->mask&IFS_FS_META_SET_MODE){
+            if(m->mode&0222u)d[9]&=127u;else d[9]|=128u;
+            for(unsigned j=0;j<4;j++)d[1+j]=(d[1+j]&127u)|((m->attributes&(1u<<j))?128u:0);
+            for(unsigned j=1;j<3;j++)d[9+j]=(d[9+j]&127u)|((m->attributes&(1u<<(8+j)))?128u:0);
+        }
+        if(m->mask&IFS_FS_META_SET_TIMES){
+            uint8_t *p=mutable_stamp(v,dir,i);if(!p)return IFS_FS_UNSUPPORTED;
+            int creation=!v->label_slot||(v->dir[(v->label_slot-1u)*32u+12]&16u);
+            rc=encode_time(creation?m->created_ns:m->accessed_ns,p);
+            if(!rc)rc=encode_time(m->modified_ns,p+4);
+            if(rc)return rc;
+        }
+    }
+    return publish(v,dir);
+}
 static int create(void *volume,const char *path,uint32_t type)
 {
     Volume *v=volume;int rc=writable(v);if(rc)return rc;
@@ -371,6 +485,7 @@ static int create(void *volume,const char *path,uint32_t type)
     uint8_t dir[sizeof(v->dir)];copy(dir,v->dir,sizeof(dir));
     for(unsigned i=0;i<v->g.slots;i++)if(dir[i*32]==0xe5){
         uint8_t *d=dir+i*32;zero(d,32);d[0]=(uint8_t)user;copy(d+1,name,11);
+        rc=update_stamp(v,dir,i,NULL,1);if(rc)return rc;
         return publish(v,dir);
     }
     return IFS_FS_NO_SPACE;
@@ -382,7 +497,7 @@ static int remove_file(void *volume,const char *path)
     if(!f)return IFS_FS_UNSUPPORTED;
     if(protected_file(v,f))return IFS_FS_ACCESS;
     uint8_t dir[sizeof(v->dir)];copy(dir,v->dir,sizeof(dir));
-    for(unsigned i=0;i<v->g.slots;i++)if(v->slot_owner[i]==(unsigned)(f-v->files)+1u)dir[i*32u]=0xe5;
+    for(unsigned i=0;i<v->g.slots;i++)if(v->slot_owner[i]==(unsigned)(f-v->files)+1u){dir[i*32u]=0xe5;clear_stamp(v,dir,i);}
     return publish(v,dir);
 }
 static int rename_file(void *volume,const char *old,const char *newpath)
@@ -436,10 +551,11 @@ static int change(Volume *v,const char *path,uint64_t offset,const void *src,uin
     uint8_t *data=v->host->allocate(v->host->context,block);
     if(!next||!staged||!busy||!dir||!data){rc=IFS_FS_NO_MEMORY;goto done;}
     copy(dir,v->dir,v->g.slots*32u);copy(busy,v->allocated,v->g.blocks);zero(staged,blocks);
-    uint8_t attrs[11];unsigned owner=(unsigned)(f-v->files)+1u,found=0;
+    uint8_t attrs[11],old_stamp[10];zero(old_stamp,10);
+    unsigned owner=(unsigned)(f-v->files)+1u,found=0;
     for(unsigned i=0;i<v->g.slots;i++)if(v->slot_owner[i]==owner){
-        if(!found)copy(attrs,v->dir+i*32u+1,11);
-        found=1;dir[i*32u]=0xe5;
+        if(!found){copy(attrs,v->dir+i*32u+1,11);const uint8_t *p=stamp(v,i);if(p)copy(old_stamp,p,10);}
+        found=1;dir[i*32u]=0xe5;clear_stamp(v,dir,i);
     }
     if(!found){rc=IFS_FS_CORRUPT;goto done;}
     for(unsigned i=0;i<blocks;i++){
@@ -468,6 +584,10 @@ static int change(Volume *v,const char *path,uint64_t offset,const void *src,uin
         uint8_t *d=dir+slot*32;zero(d,32);d[0]=(uint8_t)user;copy(d+1,attrs,11);
         uint32_t n=size>e*v->g.extent?size-e*v->g.extent:0;if(n>v->g.extent)n=v->g.extent;
         set_extent(v,d,e,n);
+        d[11]&=127u; /* native archive flag cleared after modification */
+        unsigned previous=slot_for(v,f,e);
+        const uint8_t *p=previous?stamp(v,previous-1u):NULL;
+        rc=update_stamp(v,dir,slot,p?p:old_stamp,0);if(rc)goto done;
         for(unsigned i=first;i<stop;i++)set_pointer(v,d,i-first,next[i]);
     }
     /* Every destination is reserved before any data write. */
@@ -706,6 +826,16 @@ static int check_volume(void *volume,uint32_t flags,uint64_t *errors)
     if(rc==IFS_FS_CORRUPT)*errors=1;
     return rc;
 }
+static const IfsFsMetadataOpsV2 metadata_ops={
+ .header={2,sizeof(IfsFsMetadataOpsV2),IFS_FS_GROUP_METADATA,0,IFS_FS_META_GET_MODE|IFS_FS_META_GET_TIMES
+#ifndef IFS_FREESTANDING
+ |IFS_FS_META_SET_MODE|IFS_FS_META_SET_TIMES
+#endif
+ },.get=get_metadata
+#ifndef IFS_FREESTANDING
+ ,.set=set_metadata
+#endif
+};
 static const IfsFsAllocationOpsV2 allocation_ops={
  .header={2,sizeof(IfsFsAllocationOpsV2),IFS_FS_GROUP_ALLOCATION,0,IFS_FS_ALLOCATION_MAP},.map=allocation
 };
@@ -734,6 +864,7 @@ static const IfsFsGroupHeaderV2 *group(uint32_t id,uint32_t min,uint32_t max)
 {
     if(min>2u||max<2u)return NULL;
     if(id==IFS_FS_GROUP_CORE)return &core.header;
+    if(id==IFS_FS_GROUP_METADATA)return &metadata_ops.header;
     if(id==IFS_FS_GROUP_ALLOCATION)return &allocation_ops.header;
     if(id==IFS_FS_GROUP_DEFRAG)return &defrag_ops.header;
 #ifndef IFS_FREESTANDING
@@ -748,7 +879,7 @@ static const IfsFsModuleApiV2 api={
 #else
  .runtime_profiles=IFS_FS_PROFILE_HOSTED,
 #endif
- .group_mask=IFS_FS_GROUP_BIT(IFS_FS_GROUP_CORE)|IFS_FS_GROUP_BIT(IFS_FS_GROUP_VOLUME)|IFS_FS_GROUP_BIT(IFS_FS_GROUP_ALLOCATION)|IFS_FS_GROUP_BIT(IFS_FS_GROUP_DEFRAG)
+ .group_mask=IFS_FS_GROUP_BIT(IFS_FS_GROUP_CORE)|IFS_FS_GROUP_BIT(IFS_FS_GROUP_VOLUME)|IFS_FS_GROUP_BIT(IFS_FS_GROUP_ALLOCATION)|IFS_FS_GROUP_BIT(IFS_FS_GROUP_DEFRAG)|IFS_FS_GROUP_BIT(IFS_FS_GROUP_METADATA)
 #ifndef IFS_FREESTANDING
  |IFS_FS_GROUP_BIT(IFS_FS_GROUP_FORMAT_PROFILE)
 #endif
