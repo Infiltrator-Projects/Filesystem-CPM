@@ -1,5 +1,5 @@
 # CPM Common V2 migration
 
-Implemented native CP/M 2.2/Plus explicit diskdefs and skew, Amstrad PCW180/720, native write and formatting, wide pointers, grouped extents, sparse records, attributes, Plus timestamps, DateStamper timestamps, password-mode metadata and scoped credential authentication, sparse-aware allocation-order and whole-volume relocation, scrub, and mounted-session publication rollback. Independent cpmtools is used only for tests.
+Native implementation and independent image exchange qualified for CP/M 2.2, CP/M Plus, P2DOS, ISX and Z-System. Native formatting, explicit diskdefs with skew or offset regions, up to 8192 directory entries, sparse file operations, attributes, passwords, both date systems, allocation, whole-volume defragmentation, scrub and full-disk overwrite with mounted-session rollback are implemented. Common V2 is the exclusive runtime interface. cpmtools is a test oracle only.
 
-Not a full-format completion claim: additional CP/M derivative profiles need independent fixtures; image-container adapters, options/credential transport in consumer UIs, offline ambiguous-damage repair and physical BOOT qualification remain outstanding.
+Separate qualification: original physical machines and UEFI execution, consumer configuration/credential UI, and container adapters. CP/M has no journal; ambiguous offline damage cannot be repaired by guessing original ownership, and power-loss rollback across remount is not claimed.

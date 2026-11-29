@@ -209,4 +209,4 @@ jobs:
           test ! -e "/$pdf"
           test ! -e "/$so"
           test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$GITHUB_SHA"
-          gh release create "v$version" --target "$GITHUB_SHA" --title "CPM v$version" --notes "Native CP/M provider with sparse extent mapping, sparse-preserving relocation and verified whole-volume defragmentation. Physical BOOT, additional derivative profiles and ambiguous offline repair remain unqualified." "dist/$deb" "$run"
+          gh release create "v$version" --target "$GITHUB_SHA" --title "CPM v$version" --notes "Native CP/M provider with qualified bidirectional CP/M 2.2, Plus, P2DOS, ISX and Z-System image exchange; full-disk overwrite and rollback, larger directories, offset regions, native date systems and sparse whole-volume defrag. Physical firmware and ambiguous offline repair remain separate." "dist/$deb" "$run"
