@@ -10,18 +10,20 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #define SIZE 184320u
+#define SIZE720 737280u
 #define BASE 4608u
 #define LENGTH 17003u
-static uint8_t image[SIZE],proof[LENGTH],actual[LENGTH];
-struct context{int fd,fail;unsigned sector,allocs;};
+static uint8_t image[SIZE720],proof[LENGTH],actual[LENGTH];
+static uint8_t large[600u*1024u],large_read[600u*1024u];
+struct context{int fd,fail;unsigned sector,allocs,bytes;};
 static int rd(void *p,uint64_t off,void *out,uint32_t n){
- struct context*c=p;assert(n&&n<=4096u&&!(off%c->sector)&&!(n%c->sector)&&off<=SIZE&&n<=SIZE-off);
+ struct context*c=p;assert(n&&n<=4096u&&!(off%c->sector)&&!(n%c->sector)&&off<=c->bytes&&n<=c->bytes-off);
  if(c->fail)return -1;
  if(c->fd>=0)return pread(c->fd,out,n,(off_t)off)==(ssize_t)n?0:-1;
  memcpy(out,image+off,n);return 0;
 }
 static int wr(void *p,uint64_t off,const void *in,uint32_t n){
- struct context*c=p;assert(n&&n<=4096u&&!(off%c->sector)&&!(n%c->sector)&&off<=SIZE&&n<=SIZE-off);
+ struct context*c=p;assert(n&&n<=4096u&&!(off%c->sector)&&!(n%c->sector)&&off<=c->bytes&&n<=c->bytes-off);
  if(c->fail)return -1;
  if(c->fd>=0)return pwrite(c->fd,in,n,(off_t)off)==(ssize_t)n?0:-1;
  memcpy(image+off,in,n);return 0;
@@ -49,7 +51,7 @@ static void expect(const IfsFsCoreOpsV2*core,IfsFsHostRuntimeV2*h,struct context
  uint32_t variant=99;int rc=core->probe(h,&variant);if(rc!=want)fprintf(stderr,"probe expected %d got %d\n",want,rc);assert(rc==want&&variant==(want==0?1u:0u)&&!c->allocs);
 }
 int main(int argc,char **argv){
- assert(argc==2||argc==4||argc==3);
+ assert(argc==2||argc==4||argc==3||argc==5);
  if(argc==4){int fd=open(argv[3],O_RDONLY);assert(fd>=0&&read(fd,proof,LENGTH)==LENGTH&&!close(fd));}
  else for(unsigned i=0;i<LENGTH;i++)proof[i]=(uint8_t)(i*31u+i/7u);
  void *lib=dlopen(argv[1],RTLD_NOW|RTLD_LOCAL);assert(lib);
@@ -64,13 +66,30 @@ int main(int argc,char **argv){
  assert(defrag&&defrag->map);
  int hosted=(a->runtime_profiles&IFS_FS_PROFILE_HOSTED)!=0;
  assert(!!core->write==hosted&&!!vol->format==hosted);
- struct context c={.fd=-1};
- if(argc==3){
-  assert(hosted);c.fd=open(argv[2],O_CREAT|O_TRUNC|O_RDWR,0600);
-  assert(c.fd>=0&&!ftruncate(c.fd,SIZE));
+ struct context c={.fd=-1,.bytes=SIZE};
+ if(argc==3||argc==5){
+  assert(hosted);if(argc==5)c.bytes=SIZE720;
+  c.fd=open(argv[2],O_CREAT|O_TRUNC|O_RDWR,0600);
+  assert(c.fd>=0&&!ftruncate(c.fd,c.bytes));
  }
  if(argc==4){struct stat st;c.fd=open(argv[2],O_RDONLY);assert(c.fd>=0&&!fstat(c.fd,&st)&&st.st_size==SIZE);}
  IfsFsHostRuntimeV2 h={.abi_version=2,.structure_bytes=sizeof(h),.capabilities=IFS_FS_HOST_READ_ONLY,.volume_bytes=SIZE,.maximum_transfer_bytes=4096,.context=&c,.read_at=rd,.allocate=allocate,.release=release};
+ if(argc==5){
+  c.sector=512;h.logical_sector_bytes=h.physical_sector_bytes=512;h.volume_bytes=c.bytes;
+  h.capabilities=IFS_FS_HOST_EXCLUSIVE|IFS_FS_HOST_DURABLE;h.write_at=wr;h.flush=flush;
+  assert(vol->format(&h,2,"CPM720",0)==0);
+  void *v=NULL;IfsFsVolumeInfoV2 info={.structure_bytes=sizeof(info)};
+  assert(core->mount(&h,&v,&info)==0&&info.variant==2&&info.block_bytes==2048);
+  for(unsigned i=0;i<sizeof(large);i++)large[i]=(uint8_t)(i*17u+i/251u);
+  assert(core->create(v,"/00/LARGE.BIN",IFS_FS_ENTRY_FILE)==0);
+  assert(core->write(v,"/00/LARGE.BIN",0,large,sizeof(large))==0);
+  assert(core->read(v,"/00/LARGE.BIN",0,large_read,sizeof(large_read))==0&&!memcmp(large,large_read,sizeof(large)));
+  assert(core->write(v,"/00/LARGE.BIN",550001,"abc",3)==0);memcpy(large+550001,"abc",3);
+  assert(core->unmount(v)==0&&!c.allocs);
+  assert(!close(c.fd));
+  FILE *expected=fopen(argv[3],"wb");assert(expected&&fwrite(large,1,sizeof(large),expected)==sizeof(large)&&!fclose(expected));
+  assert(!dlclose(lib));return 0;
+ }
  if(argc==3){
   c.sector=512;h.logical_sector_bytes=h.physical_sector_bytes=512;
   h.capabilities=IFS_FS_HOST_EXCLUSIVE|IFS_FS_HOST_DURABLE;h.write_at=wr;h.flush=flush;
@@ -126,6 +145,9 @@ int main(int argc,char **argv){
       h.capabilities=IFS_FS_HOST_EXCLUSIVE|IFS_FS_HOST_DURABLE;h.write_at=wr;h.flush=flush;
       assert(vol->format(&h,1,"",0)==0);
       assert(core->mount(&h,&v,&info)==0&&v&&info.free_bytes==173u*1024u);
+      assert(vol->set_label(v,"CPM PLUS")==0);
+      char label[12];uint32_t label_n;
+      assert(vol->label(v,label,sizeof(label),&label_n)==0&&label_n==8&&!strcmp(label,"CPM PLUS"));
       assert(core->create(v,"/00/NEW.BIN",IFS_FS_ENTRY_FILE)==0);
       assert(core->create(v,"/00/new.bin",IFS_FS_ENTRY_FILE)==IFS_FS_EXISTS);
       assert(core->write(v,"/00/NEW.BIN",0,proof,LENGTH)==0);
@@ -133,6 +155,12 @@ int main(int argc,char **argv){
       assert(core->write(v,"/00/NEW.BIN",1021,"hello",5)==0);
       assert(core->read(v,"/00/NEW.BIN",1021,actual,5)==0&&!memcmp(actual,"hello",5));
       assert(core->truncate(v,"/00/NEW.BIN",1023)==0);
+      assert(core->truncate(v,"/00/NEW.BIN",50000)==0);
+      assert(core->truncate(v,"/00/NEW.BIN",32000000)==0);
+      assert(core->write(v,"/00/NEW.BIN",31999997,"end",3)==0);
+      assert(core->read(v,"/00/NEW.BIN",31999990,actual,10)==0);
+      for(unsigned j=0;j<7;j++)assert(!actual[j]);
+      assert(!memcmp(actual+7,"end",3));
       assert(core->truncate(v,"/00/NEW.BIN",50000)==0);
       assert(core->read(v,"/00/NEW.BIN",1021,actual,5000)==0);
       assert(!memcmp(actual,"he",2));for(unsigned i=2;i<5000;i++)assert(!actual[i]);
