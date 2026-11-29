@@ -15,6 +15,7 @@
 #define LENGTH 17003u
 static uint8_t image[SIZE720],proof[LENGTH],actual[LENGTH];
 static uint8_t large[600u*1024u],large_read[600u*1024u];
+static int fail_write_after=-1;
 struct context{int fd,fail;unsigned sector,allocs,bytes;const char *secret;};
 static int rd(void *p,uint64_t off,void *out,uint32_t n){
  struct context*c=p;assert(n&&n<=4096u&&!(off%c->sector)&&!(n%c->sector)&&off<=c->bytes&&n<=c->bytes-off);
@@ -24,7 +25,8 @@ static int rd(void *p,uint64_t off,void *out,uint32_t n){
 }
 static int wr(void *p,uint64_t off,const void *in,uint32_t n){
  struct context*c=p;assert(n&&n<=4096u&&!(off%c->sector)&&!(n%c->sector)&&off<=c->bytes&&n<=c->bytes-off);
- if(c->fail)return -1;
+ if(c->fail||fail_write_after==0)return -1;
+ if(fail_write_after>0)fail_write_after--;
  if(c->fd>=0)return pwrite(c->fd,in,n,(off_t)off)==(ssize_t)n?0:-1;
  memcpy(image+off,in,n);return 0;
 }
@@ -293,6 +295,17 @@ int main(int argc,char **argv){
       assert(core->unmount(v)==0&&!c.allocs);
       assert(core->mount(&h,&v,&info)==0&&v);
       assert(meta->get(v,"/03/DS.BIN",&m)==0&&m.created_ns==INT64_C(1700000040000000000)&&m.accessed_ns==INT64_C(1700000100000000000)&&m.modified_ns==INT64_C(1700000160000000000));
+      uint64_t errors=99,repaired=99;
+      assert(vol->scrub(v,0,&errors)==0&&!errors);
+      fail_write_after=1;
+      assert(core->rename(v,"/03/DS.BIN","/03/FAIL.BIN")==IFS_FS_IO_ERROR);
+      fail_write_after=-1;
+      assert(core->stat(v,"/03/DS.BIN",&e)==IFS_FS_BUSY);
+      assert(vol->repair(v,0,&repaired)==0&&repaired==1);
+      assert(core->stat(v,"/03/FAIL.BIN",&e)==IFS_FS_NOT_FOUND);
+      assert(core->read(v,"/03/DS.BIN",0,actual,LENGTH)==0&&!memcmp(actual,proof,LENGTH));
+      assert(meta->get(v,"/03/DS.BIN",&m)==0&&m.modified_ns==INT64_C(1700000160000000000));
+      assert(defrag->recover(v,0,&repaired)==0&&!repaired);
       assert(core->remove(v,"/03/DS.BIN")==0);
       assert(core->unmount(v)==0&&!c.allocs);
       image[BASE+2048+127]^=1;
