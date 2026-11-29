@@ -1076,42 +1076,55 @@ static int map_file(void *volume,const char *path,uint64_t first,IfsFsExtentV2 *
 }
 #ifndef IFS_FREESTANDING
 typedef struct {
-    uint64_t generation;unsigned blocks,start,done;
+    uint64_t generation;
+    unsigned blocks,allocated,start,done;
     uint32_t size;
     char path[17];
-    uint8_t data[];
+    /* One byte per logical block records holes. The proof contains only
+     * allocated bytes, in logical order, including the short final block. */
+    uint8_t payload[];
 } Plan;
-/* The entire medium is under 180 KiB. Keeping original bytes in the
- * opaque plan makes verification independent of a weak checksum. */
 static int plan_file(void *volume,const char *path,uint32_t policy,void **out)
 {
     if(!out)return IFS_FS_INVALID;
     *out=NULL;Volume *v=volume;if(!v||policy)return IFS_FS_INVALID;
     if(v->plan)return IFS_FS_BUSY;
-    /* Optimize native allocation order even when physical sectors are skewed. */
     unsigned u;File *f;int rc=resolve(v,path,&u,&f);if(rc)return rc;
     if(!f)return IFS_FS_INVALID;
-    unsigned blocks=(f->size+v->g.block-1)/v->g.block,start=blocks?file_block(v,f,0):0;
+    if(v->ds_owner==(unsigned)(f-v->files)+1u)return IFS_FS_ACCESS;
+    rc=authorize(v,f,0x80u);if(rc)return rc;
+    unsigned blocks=(f->size+v->g.block-1)/v->g.block,start=0,count=0;
     int fragmented=0;
     for(unsigned i=0;i<blocks;i++){
-        unsigned b=file_block(v,f,i);if(!b)return IFS_FS_UNSUPPORTED;
-        if(b!=start+i)fragmented=1;
+        unsigned b=file_block(v,f,i);if(!b)continue;
+        if(!count)start=b;
+        if(b!=start+count)fragmented=1;
+        count++;
     }
     if(fragmented){
         unsigned run=0;start=0;
         for(unsigned i=v->g.dir_blocks;i<v->g.blocks;i++){
-            if(v->allocated[i])run=0;else if(++run==blocks){start=i+1-blocks;break;}
+            if(v->allocated[i])run=0;else if(++run==count){start=i+1-count;break;}
         }
         if(!start)return IFS_FS_NO_SPACE;
     }
-    Plan *p=v->host->allocate(v->host->context,sizeof(*p)+f->size);
+    size_t proof=(size_t)count*v->g.block;
+    Plan *p=v->host->allocate(v->host->context,sizeof(*p)+blocks+proof);
     if(!p)return IFS_FS_NO_MEMORY;
-    zero(p,sizeof(*p));p->size=f->size;p->blocks=blocks;p->generation=v->generation;
-    p->start=start;p->done=!fragmented;
+    zero(p,sizeof(*p));p->size=f->size;p->blocks=blocks;p->allocated=count;
+    p->generation=v->generation;p->start=start;p->done=!fragmented;
     unsigned n=0;while(path[n]&&n<sizeof(p->path)-1){p->path[n]=path[n];n++;}
     if(path[n]){v->host->release(v->host->context,p);return IFS_FS_INVALID;}
-    rc=read_path(v,path,0,p->data,p->size);
-    if(rc){v->host->release(v->host->context,p);return rc;}
+    uint8_t *data=p->payload+blocks;unsigned rank=0;
+    for(unsigned i=0;i<blocks;i++){
+        unsigned block=file_block(v,f,i);p->payload[i]=(uint8_t)(block!=0);
+        if(!block)continue;
+        unsigned bytes=p->size-i*v->g.block;if(bytes>v->g.block)bytes=v->g.block;
+        zero(data+(size_t)rank*v->g.block,v->g.block);
+        rc=data_read(v,(uint64_t)block*v->g.block,data+(size_t)rank*v->g.block,bytes);
+        if(rc){v->host->release(v->host->context,p);return rc;}
+        rank++;
+    }
     v->plan=p;*out=p;return IFS_FS_OK;
 }
 static int execute_plan(void *volume,void *plan,uint64_t *moved)
@@ -1125,18 +1138,24 @@ static int execute_plan(void *volume,void *plan,uint64_t *moved)
     if(!f||f->size!=p->size)return IFS_FS_CORRUPT;
     if(protected_file(v,f))return IFS_FS_ACCESS;
     rc=authorize(v,f,0xc0u);if(rc)return rc;
-    uint8_t dir[sizeof(v->dir)],data[MAX_BLOCK];copy(dir,v->dir,sizeof(dir));
+    uint8_t dir[sizeof(v->dir)];copy(dir,v->dir,sizeof(dir));
+    uint8_t *data=p->payload+p->blocks;unsigned rank=0;uint64_t total=0;
     for(unsigned i=0;i<p->blocks;i++){
-        unsigned b=p->start+i;if(b>=v->g.blocks||v->allocated[b])return IFS_FS_BUSY;
+        unsigned old=file_block(v,f,i);
+        if((old!=0)!=p->payload[i])return IFS_FS_CORRUPT;
+        if(!old)continue;
+        unsigned b=p->start+rank;if(b>=v->g.blocks||v->allocated[b])return IFS_FS_BUSY;
         unsigned slot=slot_for(v,f,i/v->g.pointers);if(!slot)return IFS_FS_CORRUPT;
         set_pointer(v,dir+(slot-1u)*32u,i%v->g.pointers,b);
         unsigned n=p->size-i*v->g.block;if(n>v->g.block)n=v->g.block;
-        zero(data,v->g.block);copy(data,p->data+i*v->g.block,n);
-        rc=data_write(v,(uint64_t)b*v->g.block,data,v->g.block);if(rc)return rc;
+        rc=data_write(v,(uint64_t)b*v->g.block,data+(size_t)rank*v->g.block,v->g.block);
+        if(rc)return rc;
+        total+=n;rank++;
     }
+    if(rank!=p->allocated)return IFS_FS_CORRUPT;
     if(v->host->flush(v->host->context))return IFS_FS_IO_ERROR;
     rc=publish(v,dir);
-    if(!rc){p->generation=v->generation;p->done=1;*moved=p->size;}
+    if(!rc){p->generation=v->generation;p->done=1;*moved=total;}
     return rc;
 }
 static int verify_plan(void *volume,void *plan)
@@ -1145,15 +1164,19 @@ static int verify_plan(void *volume,void *plan)
     Plan *p=plan;if(!p->done||p->generation!=v->generation)return IFS_FS_BUSY;
     unsigned u;File *f;int rc=resolve(v,p->path,&u,&f);if(rc)return rc;
     if(!f||f->size!=p->size)return IFS_FS_CORRUPT;
-    uint8_t data[MAX_BLOCK];
+    rc=authorize(v,f,0x80u);if(rc)return rc;
+    uint8_t data[MAX_BLOCK];unsigned rank=0;
     for(unsigned i=0;i<p->blocks;i++){
-        if(file_block(v,f,i)!=p->start+i)return IFS_FS_CORRUPT;
+        unsigned b=file_block(v,f,i);
+        if(!p->payload[i]){if(b)return IFS_FS_CORRUPT;continue;}
+        if(b!=p->start+rank)return IFS_FS_CORRUPT;
         unsigned n=p->size-i*v->g.block;if(n>v->g.block)n=v->g.block;
-        rc=read_path(v,p->path,(uint64_t)i*v->g.block,data,n);
+        rc=data_read(v,(uint64_t)b*v->g.block,data,n);
         if(rc)return rc;
-        if(!equal(data,p->data+i*v->g.block,n))return IFS_FS_CORRUPT;
+        if(!equal(data,p->payload+p->blocks+(size_t)rank*v->g.block,n))return IFS_FS_CORRUPT;
+        rank++;
     }
-    return IFS_FS_OK;
+    return rank==p->allocated?IFS_FS_OK:IFS_FS_CORRUPT;
 }
 static void release_plan(void *volume,void *plan)
 {
