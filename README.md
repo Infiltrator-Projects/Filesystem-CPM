@@ -1,5 +1,7 @@
 # Filesystem-CPM
 
+> **Provider format boundary.** CP/M 2.2, CP/M Plus, P2DOS, Z-System and ISX directory conventions belong to this one provider. Diskdefs, geometry, skew, user areas, native date and password modes are selectable native conventions, not separate shared objects. Retain the currently documented variant and qualification limits.
+
 **Implementation complete — v1.0.0 promotion candidate.**
 
 Native Common V2 CP/M filesystem provider. Recognizes Amstrad PCW180/720 boot specifications and compatible JCE-marked geometries. Explicit raw diskdefs are passed as the Common V2 provider options payload (format ID `cpm`); geometry, offsets, skew tables and grouped extents are interpreted inside the provider, not by consumers.
