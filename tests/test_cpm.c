@@ -93,19 +93,23 @@ int main(int argc,char **argv){
   uint32_t variant=0;assert(core->probe(&h,&variant)==0&&variant==4);
   void *v=NULL;IfsFsVolumeInfoV2 info={.structure_bytes=sizeof(info)};
   assert(core->mount(&h,&v,&info)==0&&info.variant==4&&info.block_bytes==1024);
-  assert(core->create(v,"/20/RAW.BIN",IFS_FS_ENTRY_FILE)==0);
-  assert(core->write(v,"/20/RAW.BIN",0,proof,LENGTH)==0);
-  assert(core->read(v,"/20/RAW.BIN",0,actual,LENGTH)==0&&!memcmp(proof,actual,LENGTH));
+  assert(core->create(v,"/20/HIGH.BIN",IFS_FS_ENTRY_FILE)==0);
+  assert(core->write(v,"/20/HIGH.BIN",0,proof,LENGTH)==0);
+  assert(core->read(v,"/20/HIGH.BIN",0,actual,LENGTH)==0&&!memcmp(proof,actual,LENGTH));
+  assert(core->remove(v,"/20/HIGH.BIN")==0);
+  assert(core->create(v,"/03/RAW.BIN",IFS_FS_ENTRY_FILE)==0);
+  assert(core->write(v,"/03/RAW.BIN",0,proof,LENGTH)==0);
+  assert(core->read(v,"/03/RAW.BIN",0,actual,LENGTH)==0&&!memcmp(proof,actual,LENGTH));
   uint64_t logical=0,first=0;IfsFsExtentV2 runs[5];uint32_t n;
   while(logical<LENGTH){
-    assert(defrag->map(v,"/20/RAW.BIN",first,runs,5,&n)==0&&n);
+    assert(defrag->map(v,"/03/RAW.BIN",first,runs,5,&n)==0&&n);
     for(unsigned i=0;i<n;i++){
       assert(runs[i].logical_offset==logical&&runs[i].length<=128&&runs[i].length>0);
       assert(pread(c.fd,actual,(size_t)runs[i].length,(off_t)runs[i].physical_offset)==(ssize_t)runs[i].length);
       assert(!memcmp(actual,proof+logical,(size_t)runs[i].length));logical+=runs[i].length;
     }first+=n;
   }
-  assert(defrag->map(v,"/20/RAW.BIN",first,runs,5,&n)==IFS_FS_END&&!n);
+  assert(defrag->map(v,"/03/RAW.BIN",first,runs,5,&n)==IFS_FS_END&&!n);
   assert(core->unmount(v)==0&&!c.allocs);
   h.options_format_id=NULL;h.options_data=NULL;h.options_bytes=0;
   assert(core->probe(&h,&variant)==IFS_FS_NOT_FOUND&&!variant);
