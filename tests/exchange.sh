@@ -45,4 +45,27 @@ EOF
     cmp two.bin extracted.bin
     echo "PASS: independent bidirectional $os exchange"
 done
+# Independent non-linear sector ordering, nonzero image offset.
+cat > diskdefs <<'EOF'
+diskdef independent
+ seclen 128
+ tracks 80
+ sectrk 26
+ blocksize 1024
+ maxdir 64
+ skew 6
+ boottrk 2
+ offset 4096
+ os 2.2
+end
+EOF
+"$q" "$lib" --image format 270336 diskdefs skew.img 4
+"$q" "$lib" --image put 270336 diskdefs skew.img /31/SKEW.BIN one.bin
+fsck.cpm -n -f independent skew.img
+cpmcp -f independent skew.img 31:skew.bin extracted.bin
+cmp one.bin extracted.bin
+cpmcp -f independent skew.img two.bin 2:second.bin
+"$q" "$firmware" --image get 270336 diskdefs skew.img /02/SECOND.BIN extracted.bin
+cmp two.bin extracted.bin
+echo "PASS: independent skew and nonzero offset exchange"
 rm -f diskdefs

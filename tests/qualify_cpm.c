@@ -242,6 +242,61 @@ static void faults(void)
     }
     free(snapshot);free(m.bytes);printf("PASS: %u individual mutation write/flush failures, mounted-session rollback\n",events);
 }
+
+/* Exercise the full disk, where the provider cannot use copy-on-write.
+ * Inject each write/flush failure into the same mounted-session transaction
+ * and independently check every byte of the old file after explicit repair. */
+static void full_disk(void)
+{
+    Medium m=media(SMALL,512,NULL);IfsFsHostRuntimeV2 h=runtime(&m,0);
+    OK(vol->format(&h,1,NULL,0));void *v=mount(&h);
+    IfsFsVolumeInfoV2 info={.structure_bytes=sizeof info};OK(vol->query(v,&info));
+    unsigned n=(unsigned)info.free_bytes;uint8_t *before=malloc(n),*after=malloc(n),*snapshot=malloc(m.size);
+    assert(before&&after&&snapshot);pattern(before,n,201);memcpy(after,before,n);
+    uint8_t patch[511];pattern(patch,sizeof patch,99);memcpy(after+1333,patch,sizeof patch);
+    OK(core->create(v,"/00/FULL.BIN",1));OK(core->write(v,"/00/FULL.BIN",0,before,n));
+    OK(vol->query(v,&info));assert(!info.free_bytes);
+    OK(core->create(v,"/00/EMPTY.BIN",1));
+    assert(core->write(v,"/00/EMPTY.BIN",0,"X",1)==IFS_FS_NO_SPACE);
+    OK(core->unmount(v));memcpy(snapshot,m.bytes,m.size);v=mount(&h);
+    m.events=0;OK(core->write(v,"/00/FULL.BIN",1333,patch,sizeof patch));unsigned events=m.events;
+    payload(v,"/00/FULL.BIN",after,n);OK(core->unmount(v));
+    for(unsigned k=1;k<=events;k++){
+        memcpy(m.bytes,snapshot,m.size);v=mount(&h);m.events=0;m.fail=k;
+        assert(core->write(v,"/00/FULL.BIN",1333,patch,sizeof patch)!=0);m.fail=0;
+        uint64_t repaired=0;OK(vol->repair(v,0,&repaired));payload(v,"/00/FULL.BIN",before,n);
+        raw_oracle(&m,v);OK(core->unmount(v));assert(!m.live);
+    }
+    free(before);free(after);free(snapshot);free(m.bytes);
+    printf("PASS: full disk, allocation exhaustion and %u individual in-place rollback faults\n",events);
+}
+static void geometry_resources(void)
+{
+    Medium m=media(SMALL,512,NULL);IfsFsHostRuntimeV2 h=runtime(&m,0);OK(vol->format(&h,1,NULL,0));
+    m.peak=0;m.reads=0;void *v=mount(&h);unsigned mount_peak=m.peak,mount_reads=m.reads;
+    uint8_t b[4000];pattern(b,sizeof b,21);OK(core->create(v,"/02/LINEAR.BIN",1));OK(core->write(v,"/02/LINEAR.BIN",0,b,sizeof b));
+    m.reads=0;payload(v,"/02/LINEAR.BIN",b,sizeof b);unsigned reads=m.reads;
+    printf("METRIC: PCW180 mount largest allocation %u bytes; mount reads %u; 4000-byte file read %u host reads\n",mount_peak,mount_reads,reads);
+    close_media(&m,v);
+    const char skew[]="diskdef independent\nseclen 128\ntracks 80\nsectrk 26\nblocksize 1024\nmaxdir 64\nskew 6\nboottrk 2\noffset 4096\nos 2.2\nend\n";
+    /* Exact region ends at 270336, inside a larger 4096-aligned carrier.
+     * Sentinels protect unrelated regions before and after the filesystem. */
+    m=media(278528,4096,skew);memset(m.bytes,0xa6,m.size);h=runtime(&m,0);
+    OK(vol->format(&h,4,NULL,0));v=mount(&h);
+    OK(core->create(v,"/31/SKEW.BIN",1));OK(core->write(v,"/31/SKEW.BIN",0,b,sizeof b));
+    OK(core->unmount(v));v=mount(&h);payload(v,"/31/SKEW.BIN",b,sizeof b);integrity(v);
+    for(unsigned i=0;i<4096+2*26*128;i++)assert(m.bytes[i]==0xa6);
+    for(unsigned i=4096+80*26*128;i<m.size;i++)assert(m.bytes[i]==0xa6);
+    close_media(&m,v);
+    /* 8192-entry directory exercises the original upper bound, including
+     * allocation alignment and date records at the far end of the table. */
+    const char large[]="diskdef independent\nseclen 512\ntracks 256\nsectrk 32\nblocksize 4096\nmaxdir 8192\nskew 0\nboottrk 1\nos 3\nend\n";
+    m=media(4194304,4096,large);h=runtime(&m,0);OK(vol->format(&h,8,NULL,0));v=mount(&h);
+    OK(core->create(v,"/15/LARGE.BIN",1));OK(core->write(v,"/15/LARGE.BIN",0,b,sizeof b));integrity(v);
+    OK(core->unmount(v));v=mount(&h);payload(v,"/15/LARGE.BIN",b,sizeof b);close_media(&m,v);
+    puts("PASS: skewed raw region with 4096-byte host sectors, carrier sentinels and 8192-slot geometry");
+}
+
 static char *slurp(const char *p,unsigned *n)
 {
     FILE *f=fopen(p,"rb");assert(f&&!fseek(f,0,SEEK_END));long bytes=ftell(f);assert(bytes>=0&&bytes<100000000);rewind(f);
@@ -293,7 +348,7 @@ int main(int argc,char **argv)
         for(unsigned i=0;i<8;i++)assert(!pthread_join(threads[i],NULL));
         puts("PASS: eight concurrent independent mounts, 16000 operations");
     }else{
-        assert(argc==2);reader();if(hosted){model_run(1000,1234567,512);model_run(1000,0x221193u,4096);dates_and_credentials();sparse_and_capacity();faults();}
+        assert(argc==2);reader();if(hosted){model_run(1000,1234567,512);model_run(1000,0x221193u,4096);dates_and_credentials();sparse_and_capacity();faults();full_disk();geometry_resources();}
         puts("PASS: independent native CP/M qualification");
     }
     assert(!dlclose(lib));return 0;
