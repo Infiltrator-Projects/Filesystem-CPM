@@ -2,7 +2,7 @@
 name: CPM Common V2 native provider qualification
 on:
   push:
-    branches: [main]
+    branches: [main, 'development/**']
   workflow_dispatch:
 permissions:
   contents: read
@@ -21,132 +21,44 @@ jobs:
         run: |
           test "$(git hash-object Libraries/include/infiltratr/filesystem_module_v2.h)" = 8e2560de76903a5b568fb88151054fa44c892f8e
           make check
-      - name: Independent cpmtools payload oracle (not a runtime backend)
+      - name: Verify installed manual and preview
         run: |
-          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends poppler-utils
+          cmp docs/CPM.pdf preview/Filesystem-CPM.pdf
+          pdfinfo docs/CPM.pdf | grep -E '^Pages:[[:space:]]+15$'
+          pdftotext docs/CPM.pdf build/manual.txt
+          grep -F "Version $(cat VERSION)" build/manual.txt
+          grep -F '46226684257' build/manual.txt
+          pdftoppm -f 15 -l 15 -r 100 -png docs/CPM.pdf build/manual
+          test -s build/manual-15.png
+      - name: Independent five-convention media exchange
+        run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends cpmtools
-          mkfs.cpm -f pcw build/foreign.img
-          truncate -s 184320 build/foreign.img
-          dd if=/dev/urandom of=build/proof.bin bs=1 count=17003 status=none
-          printf yes > build/note.txt
-          cpmcp -f pcw build/foreign.img build/proof.bin 0:proof.bin
-          cpmcp -f pcw build/foreign.img build/note.txt 3:note.txt
-          cpmcp -f pcw build/foreign.img 0:proof.bin build/oracle.bin
-          cmp build/proof.bin build/oracle.bin
-          # Add the documented explicit JCE boot-spec markers in reserved
-          # boot sectors; cpmtools creates the actual directory and file data.
-          printf '\353' | dd of=build/foreign.img bs=1 seek=0 conv=notrunc status=none
-          printf 'CP/M' | dd of=build/foreign.img bs=1 seek=43 conv=notrunc status=none
-          printf 'DSK' | dd of=build/foreign.img bs=1 seek=51 conv=notrunc status=none
-          printf 'CP/M' | dd of=build/foreign.img bs=1 seek=124 conv=notrunc status=none
-          printf '\000\000\050\011\002\001\003\002' | dd of=build/foreign.img bs=1 seek=128 conv=notrunc status=none
-          sha256sum build/foreign.img > build/before
-          build/test_cpm ./build/CPM.so build/foreign.img build/proof.bin
-          build/test_cpm ./build/freestanding/CPM.so build/foreign.img build/proof.bin
-          sha256sum -c build/before
-          build/test_cpm ./build/CPM.so build/native.img
-          fsck.cpm -n -f pcw build/native.img
-          cpmcp -f pcw build/native.img 0:proof.bin build/native-proof.bin
-          cpmcp -f pcw build/native.img 3:note.txt build/native-note.txt
-          cmp build/note.txt build/native-note.txt
-          build/test_cpm ./build/freestanding/CPM.so build/native.img build/native-proof.bin
-          build/test_cpm ./build/CPM.so build/native720.img build/expected720.bin --720
-          # Ubuntu's cpmtools/libdsk amstrad auto-geometry path reports
-          # ENOMEM on this larger raw carrier. Specify the independent
-          # canonical linear disk definition explicitly, without changing
-          # one byte of the provider-created image or weakening fsck.
-          cat > diskdefs <<'EOF'
-          diskdef pcw720-native
-            seclen 512
-            tracks 160
-            sectrk 9
-            blocksize 2048
-            maxdir 256
-            skew 1
-            boottrk 2
-            os 3
-          end
-          EOF
-          fsck.cpm -n -f pcw720-native build/native720.img
-          cpmcp -f pcw720-native build/native720.img 0:large.bin build/restored720.bin
-          rm diskdefs
-          cmp build/expected720.bin build/restored720.bin
-          build/test_cpm ./build/CPM.so build/skew.img build/skew-expected.bin --raw --skew
-          cat > diskdefs <<'EOF'
-          diskdef native-skew
-            seclen 128
-            tracks 80
-            sectrk 26
-            blocksize 1024
-            maxdir 64
-            skew 6
-            boottrk 2
-            offset 512
-            os 2.2
-          end
-          EOF
-          fsck.cpm -n -f native-skew build/skew.img
-          cpmcp -f native-skew build/skew.img 3:raw.bin build/skew-restored.bin
-          cmp build/skew-expected.bin build/skew-restored.bin
-          rm diskdefs
-          # Independent native format and foreign-media mutation for each
-          # remaining cpmtools OS convention, including both date schemes.
-          for profile in p2dos zsys isx 2.2 3; do
-            cat > diskdefs <<EOF
-          diskdef exchange
-            seclen 512
-            tracks 40
-            sectrk 9
-            blocksize 1024
-            maxdir 64
-            skew 0
-            boottrk 1
-            os $profile
-          end
-          EOF
-            selector=4
-            case "$profile" in p2dos|3) selector=8;; 2.2) selector=7;; esac
-            build/test_cpm ./build/CPM.so "build/native-$profile.img" "build/expected-$profile.bin" diskdefs "$selector" 184320
-            fsck.cpm -n -f exchange "build/native-$profile.img"
-            cpmcp -f exchange "build/native-$profile.img" 3:proof.bin "build/restored-$profile.bin"
-            cmp "build/expected-$profile.bin" "build/restored-$profile.bin"
-            case "$profile" in
-              p2dos|3) mkfs.cpm -f exchange -t "build/foreign-$profile.img";;
-              *) mkfs.cpm -f exchange "build/foreign-$profile.img";;
-            esac
-            # Debian cpmtools 2.23 mkfs -t creates a zero-length
-            # DateStamper placeholder on these older formats. Generate
-            # the documented independent record bytes, then let cpmcp
-            # allocate the file and write its directory and data.
-            if [ "$profile" = 2.2 ]; then
-              python3 - <<'PY'
-          from pathlib import Path
-          record = bytearray(128)
-          for i, ch in enumerate(b"!!!TIME"):
-              record[i * 16 + 15] = ch
-          record[127] = sum(record[:127]) & 255
-          Path("build/date-stamper.bin").write_bytes(record * 8)
-          PY
-              cpmcp -f exchange "build/foreign-$profile.img" build/date-stamper.bin '0:!!!TIME&.DAT'
-            fi
-            truncate -s 184320 "build/foreign-$profile.img"
-            cp build/proof.bin "build/foreign-$profile.bin"
-            cpmcp -f exchange "build/foreign-$profile.img" "build/foreign-$profile.bin" 3:proof.bin
-            build/test_cpm ./build/CPM.so "build/foreign-$profile.img" "build/foreign-$profile.bin" diskdefs 0 184320 || {
-              echo "Foreign profile $profile directory and first data blocks:"
-              od -Ax -tx1z -j 4608 -N 4096 "build/foreign-$profile.img"
-              exit 1
-            }
-            fsck.cpm -n -f exchange "build/foreign-$profile.img"
-            cpmcp -f exchange "build/foreign-$profile.img" 3:proof.bin "build/mutated-$profile.bin"
-            cmp "build/foreign-$profile.bin" "build/mutated-$profile.bin"
-          done
-          rm diskdefs
+          make exchange
+      - name: Extended independent model and multivolume stress
+        run: make stress concurrent
+      - name: Compare the released provider using only the replacement test harness
+        run: |
+          set -euo pipefail
+          mkdir -p build/baseline
+          git fetch --no-tags origin e13e71b1f51f8b62b3a1152da51210c9780b6bc4
+          git show e13e71b1f51f8b62b3a1152da51210c9780b6bc4:native/filesystems/cpm/cpm.c > build/baseline/cpm.c
+          cc -std=c11 -Wall -Wextra -Werror -O2 -I Libraries/include -fPIC -fvisibility=hidden -shared -Wl,-z,defs -o build/baseline/CPM.so build/baseline/cpm.c
+          build/qualify_cpm ./build/baseline/CPM.so --metrics | tee build/baseline-metrics.log
+          build/qualify_cpm ./build/CPM.so --metrics | tee build/candidate-metrics.log
+          old=$(awk '/^METRIC:/{print $6}' build/baseline-metrics.log)
+          new=$(awk '/^METRIC:/{print $6}' build/candidate-metrics.log)
+          test "$new" -lt "$old"
+          build/qualify_cpm ./build/baseline/CPM.so --stress
+          build/qualify_cpm ./build/baseline/CPM.so --concurrent
       - name: Sanitizer qualification
+        run: make sanitize
+      - name: Aggressive native qualification
         run: |
           make clean
-          make CFLAGS="-O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer" check
+          make CFLAGS='-O3 -march=native -flto' check
 
   publish:
     needs: read-only
@@ -209,4 +121,4 @@ jobs:
           test ! -e "/$pdf"
           test ! -e "/$so"
           test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$GITHUB_SHA"
-          gh release create "v$version" --target "$GITHUB_SHA" --title "CPM v$version" --notes "Native CP/M provider with qualified bidirectional CP/M 2.2, Plus, P2DOS, ISX and Z-System image exchange; full-disk overwrite and rollback, larger directories, offset regions, native date systems and sparse whole-volume defrag. Physical firmware and ambiguous offline repair remain separate." "dist/$deb" "$run"
+          gh release create "v$version" --target "$GITHUB_SHA" --title "CPM v$version" --notes "Stable native Common V2 CP/M provider; independently rewritten qualification, geometry-sized tables, bitmapped allocation, near-block placement, hashed directory and extent indices, verified changed-sector publication, incremental accounting and precise diagnostics. Five native OS conventions, 200,000 seeded operations, eight concurrent volumes, sparse defrag and mounted-session rollback qualified. Original physical hardware, actual UEFI and offline power-loss recovery remain separate." "dist/$deb" "$run"

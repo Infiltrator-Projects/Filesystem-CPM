@@ -3,7 +3,7 @@
 << /Type /Catalog /Pages 2 0 R >>
 endobj
 2 0 obj
-<< /Type /Pages /Kids [6 0 R 8 0 R 10 0 R 12 0 R 14 0 R 16 0 R 18 0 R 20 0 R 22 0 R 24 0 R 26 0 R 28 0 R 30 0 R 32 0 R] /Count 14 >>
+<< /Type /Pages /Count 15 /Kids [6 0 R 8 0 R 10 0 R 12 0 R 14 0 R 16 0 R 18 0 R 20 0 R 22 0 R 24 0 R 26 0 R 28 0 R 30 0 R 32 0 R 34 0 R] >>
 endobj
 3 0 obj
 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
@@ -18,7 +18,7 @@ endobj
 << /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R >> >> /Contents 7 0 R >>
 endobj
 7 0 obj
-<< /Length 1428 >>
+<< /Length 1517 >>
 stream
 0.06 0.15 0.23 rg 0 768 595 74 re f
 1 1 1 rg BT /F2 10 Tf 43 811 Td (INFILTRATOR / FILESYSTEM ENGINEERING) Tj ET
@@ -37,14 +37,15 @@ BT /F2 22 Tf 43 784 Td (CPM - technical reference) Tj ET
 0.08 0.14 0.20 rg BT /F1 11 Tf 43 551 Td (11. Forensics, format and validation) Tj ET
 0.08 0.14 0.20 rg BT /F1 11 Tf 43 535 Td (12. Implementation and qualification boundary) Tj ET
 0.08 0.14 0.20 rg BT /F1 11 Tf 43 519 Td (13. Primary sources and implementation boundary) Tj ET
-0.2 0.3 0.4 rg BT /F1 9 Tf 43 32 Td (Historical development and engineering reference | 1) Tj ET
+0.08 0.14 0.20 rg BT /F1 11 Tf 43 501 Td (14. Version 1.0.0 - native algorithms and qualification) Tj ET
+0.2 0.3 0.4 rg BT /F1 9 Tf 43 32 Td (Version 1.0.0 | Native CP/M | 1 / 15) Tj ET
 endstream
 endobj
 8 0 obj
 << /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R >> >> /Contents 9 0 R >>
 endobj
 9 0 obj
-<< /Length 1346 >>
+<< /Length 1330 >>
 stream
 0.06 0.15 0.23 rg 0 768 595 74 re f
 1 1 1 rg BT /F2 10 Tf 43 811 Td (INFILTRATOR / FILESYSTEM ENGINEERING) Tj ET
@@ -58,14 +59,14 @@ BT /F2 22 Tf 43 784 Td (CPM - technical reference) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 636 Td (selected disk definition. Treating a directory that merely looks plausible as proof) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 622 Td (of format is unsafe. A writable mount needs unambiguous geometry; the provider must) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 608 Td (not guess among compatible profiles.) Tj ET
-0.2 0.3 0.4 rg BT /F1 9 Tf 43 32 Td (Historical development and engineering reference | 2) Tj ET
+0.2 0.3 0.4 rg BT /F1 9 Tf 43 32 Td (Version 1.0.0 | Native CP/M | 2 / 15) Tj ET
 endstream
 endobj
 10 0 obj
 << /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R >> >> /Contents 11 0 R >>
 endobj
 11 0 obj
-<< /Length 1345 >>
+<< /Length 1329 >>
 stream
 0.06 0.15 0.23 rg 0 768 595 74 re f
 1 1 1 rg BT /F2 10 Tf 43 811 Td (INFILTRATOR / FILESYSTEM ENGINEERING) Tj ET
@@ -79,14 +80,14 @@ BT /F2 22 Tf 43 784 Td (CPM - technical reference) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 636 Td (sector, apply the selected skew and head order, then map to host bytes. Do not) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 622 Td (apply physical skew twice to images already in logical order. Reserved tracks) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 608 Td (contain boot/system material outside the allocation area.) Tj ET
-0.2 0.3 0.4 rg BT /F1 9 Tf 43 32 Td (Historical development and engineering reference | 3) Tj ET
+0.2 0.3 0.4 rg BT /F1 9 Tf 43 32 Td (Version 1.0.0 | Native CP/M | 3 / 15) Tj ET
 endstream
 endobj
 12 0 obj
 << /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R >> >> /Contents 13 0 R >>
 endobj
 13 0 obj
-<< /Length 1795 >>
+<< /Length 1779 >>
 stream
 0.06 0.15 0.23 rg 0 768 595 74 re f
 1 1 1 rg BT /F2 10 Tf 43 811 Td (INFILTRATOR / FILESYSTEM ENGINEERING) Tj ET
@@ -104,14 +105,14 @@ BT /F2 22 Tf 43 784 Td (CPM - technical reference) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 570 Td (The retained cpmtools decoder derives sector and track addressing from) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 556 Td (secLength, sectrk, boottrk and blksiz. Skew and user-area identity belong to) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 542 Td (the selected disk profile.) Tj ET
-0.2 0.3 0.4 rg BT /F1 9 Tf 43 32 Td (Historical development and engineering reference | 4) Tj ET
+0.2 0.3 0.4 rg BT /F1 9 Tf 43 32 Td (Version 1.0.0 | Native CP/M | 4 / 15) Tj ET
 endstream
 endobj
 14 0 obj
 << /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R >> >> /Contents 15 0 R >>
 endobj
 15 0 obj
-<< /Length 1370 >>
+<< /Length 1354 >>
 stream
 0.06 0.15 0.23 rg 0 768 595 74 re f
 1 1 1 rg BT /F2 10 Tf 43 811 Td (INFILTRATOR / FILESYSTEM ENGINEERING) Tj ET
@@ -125,14 +126,14 @@ BT /F2 22 Tf 43 784 Td (CPM - technical reference) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 636 Td (that the total mapped sectors fit the source image. Real profiles may require) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 622 Td (container offsets, explicit boot-sector counts, side ordering or track skew. Do not) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 608 Td (mistake the allocation area for the first payload block.) Tj ET
-0.2 0.3 0.4 rg BT /F1 9 Tf 43 32 Td (Historical development and engineering reference | 5) Tj ET
+0.2 0.3 0.4 rg BT /F1 9 Tf 43 32 Td (Version 1.0.0 | Native CP/M | 5 / 15) Tj ET
 endstream
 endobj
 16 0 obj
 << /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R >> >> /Contents 17 0 R >>
 endobj
 17 0 obj
-<< /Length 1352 >>
+<< /Length 1336 >>
 stream
 0.06 0.15 0.23 rg 0 768 595 74 re f
 1 1 1 rg BT /F2 10 Tf 43 811 Td (INFILTRATOR / FILESYSTEM ENGINEERING) Tj ET
@@ -146,14 +147,14 @@ BT /F2 22 Tf 43 784 Td (CPM - technical reference) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 636 Td (read-only, system and, on later systems, archive status. Names are space-padded 8.3) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 622 Td (identities, normally uppercase. User area is part of the file key, not a) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 608 Td (hierarchical directory or a distinct user permission object.) Tj ET
-0.2 0.3 0.4 rg BT /F1 9 Tf 43 32 Td (Historical development and engineering reference | 6) Tj ET
+0.2 0.3 0.4 rg BT /F1 9 Tf 43 32 Td (Version 1.0.0 | Native CP/M | 6 / 15) Tj ET
 endstream
 endobj
 18 0 obj
 << /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R >> >> /Contents 19 0 R >>
 endobj
 19 0 obj
-<< /Length 1700 >>
+<< /Length 1684 >>
 stream
 0.06 0.15 0.23 rg 0 768 595 74 re f
 1 1 1 rg BT /F2 10 Tf 43 811 Td (INFILTRATOR / FILESYSTEM ENGINEERING) Tj ET
@@ -170,14 +171,14 @@ BT /F2 22 Tf 43 784 Td (CPM - technical reference) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 594 Td (128. CP/M 2.2 and Plus differ in maximum extent numbers; use revision-specific) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 580 Td (high-bit rules. Do not confuse physical directory entries with contiguous disk) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 566 Td (extents.) Tj ET
-0.2 0.3 0.4 rg BT /F1 9 Tf 43 32 Td (Historical development and engineering reference | 7) Tj ET
+0.2 0.3 0.4 rg BT /F1 9 Tf 43 32 Td (Version 1.0.0 | Native CP/M | 7 / 15) Tj ET
 endstream
 endobj
 20 0 obj
 << /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R >> >> /Contents 21 0 R >>
 endobj
 21 0 obj
-<< /Length 1473 >>
+<< /Length 1457 >>
 stream
 0.06 0.15 0.23 rg 0 768 595 74 re f
 1 1 1 rg BT /F2 10 Tf 43 811 Td (INFILTRATOR / FILESYSTEM ENGINEERING) Tj ET
@@ -192,14 +193,14 @@ BT /F2 22 Tf 43 784 Td (CPM - technical reference) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 622 Td (15872. A real physical-sector image may need a profile-specific skew transformation) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 608 Td (before applying these byte positions. Do not infer the exact last byte of a binary) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 594 Td (file from CP/M 2.2 record counts.) Tj ET
-0.2 0.3 0.4 rg BT /F1 9 Tf 43 32 Td (Historical development and engineering reference | 8) Tj ET
+0.2 0.3 0.4 rg BT /F1 9 Tf 43 32 Td (Version 1.0.0 | Native CP/M | 8 / 15) Tj ET
 endstream
 endobj
 22 0 obj
 << /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R >> >> /Contents 23 0 R >>
 endobj
 23 0 obj
-<< /Length 1526 >>
+<< /Length 1510 >>
 stream
 0.06 0.15 0.23 rg 0 768 595 74 re f
 1 1 1 rg BT /F2 10 Tf 43 811 Td (INFILTRATOR / FILESYSTEM ENGINEERING) Tj ET
@@ -214,14 +215,14 @@ BT /F2 22 Tf 43 784 Td (CPM - technical reference) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 622 Td (record count; CP/M Plus can supply last-record byte information, depending on) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 608 Td (revision. A text EOF marker such as 0x1A is a convention, not a universal binary) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 594 Td (length delimiter. Preserve unknown attribute flags and metadata record types.) Tj ET
-0.2 0.3 0.4 rg BT /F1 9 Tf 43 32 Td (Historical development and engineering reference | 9) Tj ET
+0.2 0.3 0.4 rg BT /F1 9 Tf 43 32 Td (Version 1.0.0 | Native CP/M | 9 / 15) Tj ET
 endstream
 endobj
 24 0 obj
 << /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R >> >> /Contents 25 0 R >>
 endobj
 25 0 obj
-<< /Length 1620 >>
+<< /Length 1604 >>
 stream
 0.06 0.15 0.23 rg 0 768 595 74 re f
 1 1 1 rg BT /F2 10 Tf 43 811 Td (INFILTRATOR / FILESYSTEM ENGINEERING) Tj ET
@@ -237,14 +238,14 @@ BT /F2 22 Tf 43 784 Td (CPM - technical reference) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 608 Td (and recovery ordering must be specified and tested for the chosen revision. Rename) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 594 Td (all extent records consistently. Erasing a file changes status to 0xE5; old bytes) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 580 Td (and pointers may remain until reused.) Tj ET
-0.2 0.3 0.4 rg BT /F1 9 Tf 43 32 Td (Historical development and engineering reference | 10) Tj ET
+0.2 0.3 0.4 rg BT /F1 9 Tf 43 32 Td (Version 1.0.0 | Native CP/M | 10 / 15) Tj ET
 endstream
 endobj
 26 0 obj
 << /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R >> >> /Contents 27 0 R >>
 endobj
 27 0 obj
-<< /Length 1472 >>
+<< /Length 1456 >>
 stream
 0.06 0.15 0.23 rg 0 768 595 74 re f
 1 1 1 rg BT /F2 10 Tf 43 811 Td (INFILTRATOR / FILESYSTEM ENGINEERING) Tj ET
@@ -259,14 +260,14 @@ BT /F2 22 Tf 43 784 Td (CPM - technical reference) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 622 Td (name/user values and timestamp format. Do not treat passwords as ordinary file) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 608 Td (metadata or silently discard an unknown protection record. A generic reader should) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 594 Td (refuse unrecognized directory types for writes.) Tj ET
-0.2 0.3 0.4 rg BT /F1 9 Tf 43 32 Td (Historical development and engineering reference | 11) Tj ET
+0.2 0.3 0.4 rg BT /F1 9 Tf 43 32 Td (Version 1.0.0 | Native CP/M | 11 / 15) Tj ET
 endstream
 endobj
 28 0 obj
 << /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R >> >> /Contents 29 0 R >>
 endobj
 29 0 obj
-<< /Length 1620 >>
+<< /Length 1604 >>
 stream
 0.06 0.15 0.23 rg 0 768 595 74 re f
 1 1 1 rg BT /F2 10 Tf 43 811 Td (INFILTRATOR / FILESYSTEM ENGINEERING) Tj ET
@@ -282,14 +283,14 @@ BT /F2 22 Tf 43 784 Td (CPM - technical reference) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 608 Td (128/129-record transitions, EXM>0, 8- and 16-bit pointers, multiple users,) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 594 Td (duplicate names, sparse records, full directory, reserved blocks, skewed and) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 580 Td (unskewed images, deleted records, corrupt extents and interrupted writes.) Tj ET
-0.2 0.3 0.4 rg BT /F1 9 Tf 43 32 Td (Historical development and engineering reference | 12) Tj ET
+0.2 0.3 0.4 rg BT /F1 9 Tf 43 32 Td (Version 1.0.0 | Native CP/M | 12 / 15) Tj ET
 endstream
 endobj
 30 0 obj
 << /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R >> >> /Contents 31 0 R >>
 endobj
 31 0 obj
-<< /Length 1691 >>
+<< /Length 1675 >>
 stream
 0.06 0.15 0.23 rg 0 768 595 74 re f
 1 1 1 rg BT /F2 10 Tf 43 811 Td (INFILTRATOR / FILESYSTEM ENGINEERING) Tj ET
@@ -306,14 +307,14 @@ BT /F2 22 Tf 43 784 Td (CPM - technical reference) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 594 Td (README and qualification records. The intended package paths are) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 580 Td (/System/Filesystems/ and /System/Resources/Documentation/; the reference is not an) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 566 Td (installation or release-status claim.) Tj ET
-0.2 0.3 0.4 rg BT /F1 9 Tf 43 32 Td (Historical development and engineering reference | 13) Tj ET
+0.2 0.3 0.4 rg BT /F1 9 Tf 43 32 Td (Version 1.0.0 | Native CP/M | 13 / 15) Tj ET
 endstream
 endobj
 32 0 obj
 << /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R >> >> /Contents 33 0 R >>
 endobj
 33 0 obj
-<< /Length 2149 >>
+<< /Length 2133 >>
 stream
 0.06 0.15 0.23 rg 0 768 595 74 re f
 1 1 1 rg BT /F2 10 Tf 43 811 Td (INFILTRATOR / FILESYSTEM ENGINEERING) Tj ET
@@ -335,47 +336,88 @@ BT /F2 22 Tf 43 784 Td (CPM - technical reference) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 504 Td (Retained source:) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 490 Td (https://github.com/Infiltrator-Projects/Filesystems/blob/101026021d9088d80b7f0f) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 476 Td (472d9061f0e2c688a3/native/filesystems/cpm/userspace/cpmfs.c \(blob 5de3cff97a\).) Tj ET
-0.2 0.3 0.4 rg BT /F1 9 Tf 43 32 Td (Historical development and engineering reference | 14) Tj ET
+0.2 0.3 0.4 rg BT /F1 9 Tf 43 32 Td (Version 1.0.0 | Native CP/M | 14 / 15) Tj ET
+endstream
+endobj
+34 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R >> >> /Contents 35 0 R >>
+endobj
+35 0 obj
+<< /Length 3457 >>
+stream
+0.06 0.15 0.23 rg 0 768 595 74 re f
+1 1 1 rg BT /F2 10 Tf 43 811 Td (INFILTRATOR / FILESYSTEM ENGINEERING) Tj ET
+BT /F2 22 Tf 43 784 Td (CPM - technical reference) Tj ET
+0.08 0.14 0.20 rg BT /F2 14 Tf 43 736 Td (14. Version 1.0.0 - native algorithms and qualification) Tj ET
+0.08 0.14 0.20 rg BT /F3 10 Tf 43 712 Td (Allocation uses one bit per block and prefers the previous block's successor,) Tj ET
+0.08 0.14 0.20 rg BT /F3 10 Tf 43 698 Td (then searches outward. Copy-on-write reservations precede data writes; exact) Tj ET
+0.08 0.14 0.20 rg BT /F3 10 Tf 43 684 Td (in-memory undo data supports full-disk overwrite under an exclusive lease.) Tj ET
+0.08 0.14 0.20 rg BT /F3 10 Tf 43 658 Td (Name and extent indices compare exact keys on collisions. Per-file slot chains) Tj ET
+0.08 0.14 0.20 rg BT /F3 10 Tf 43 644 Td (replace repeated directory searches. Tables are sized to the media geometry.) Tj ET
+0.08 0.14 0.20 rg BT /F3 10 Tf 43 630 Td (Only changed native directory and DateStamper sectors are written, flushed,) Tj ET
+0.08 0.14 0.20 rg BT /F3 10 Tf 43 616 Td (then verified. Stable-extent changes update accounting incrementally; namespace) Tj ET
+0.08 0.14 0.20 rg BT /F3 10 Tf 43 602 Td (changes rebuild indices. CHECK independently reads and compares actual media.) Tj ET
+0.08 0.14 0.20 rg BT /F3 10 Tf 43 588 Td (Diagnostic logs identify malformed records and conflicting native blocks.) Tj ET
+0.08 0.14 0.20 rg BT /F2 14 Tf 43 562 Td (Independent qualification) Tj ET
+0.08 0.14 0.20 rg BT /F3 10 Tf 43 538 Td (Run 46226684257 passed the replacement harness on revision bd28539bf8852.) Tj ET
+0.08 0.14 0.20 rg BT /F3 10 Tf 43 524 Td (200,000 seeded operations; eight independent concurrent volumes and 16,000) Tj ET
+0.08 0.14 0.20 rg BT /F3 10 Tf 43 510 Td (mutation/read cycles; 8,192 directory slots; full-disk rollback; detection and) Tj ET
+0.08 0.14 0.20 rg BT /F3 10 Tf 43 496 Td (rollback of post-flush metadata corruption; all five cpmtools OS conventions;) Tj ET
+0.08 0.14 0.20 rg BT /F3 10 Tf 43 482 Td (skewed sectors and offsets; sanitizers; aggressive and freestanding builds.) Tj ET
+0.08 0.14 0.20 rg BT /F2 14 Tf 43 456 Td (Measured resource use) Tj ET
+0.08 0.14 0.20 rg BT /F3 10 Tf 43 432 Td (PCW180 largest mount allocation: 1,082,528 -> 10,134 bytes \(99.06% smaller\).) Tj ET
+0.08 0.14 0.20 rg BT /F3 10 Tf 43 418 Td (Mount reads: 5 -> 2. 4,000-byte file read: 8 -> 5 host reads.) Tj ET
+0.08 0.14 0.20 rg BT /F3 10 Tf 43 404 Td (A stable-extent 4,096-byte overwrite on an 8,192-slot volume used two reads) Tj ET
+0.08 0.14 0.20 rg BT /F3 10 Tf 43 390 Td (and two writes. These are test-fixture measurements, not physical benchmarks.) Tj ET
+0.08 0.14 0.20 rg BT /F2 14 Tf 43 364 Td (Acceptance boundary) Tj ET
+0.08 0.14 0.20 rg BT /F3 10 Tf 43 340 Td (Native disk format and Common V2 ABI are unchanged. Caller serialization is) Tj ET
+0.08 0.14 0.20 rg BT /F3 10 Tf 43 326 Td (required for overlapping operations on one volume. No journal or guaranteed) Tj ET
+0.08 0.14 0.20 rg BT /F3 10 Tf 43 312 Td (rollback after loss of the mounted session. Original hardware and actual UEFI) Tj ET
+0.08 0.14 0.20 rg BT /F3 10 Tf 43 298 Td (execution remain unverified; consumer UI and container decoding are separate.) Tj ET
+0.08 0.14 0.20 rg BT /F3 10 Tf 43 284 Td (Local Latitude qualification and final release publication are separate gates.) Tj ET
+0.2 0.3 0.4 rg BT /F1 9 Tf 43 32 Td (Version 1.0.0 | Native CP/M | 15 / 15) Tj ET
 endstream
 endobj
 xref
-0 34
+0 36
 0000000000 65535 f 
 0000000009 00000 n 
 0000000058 00000 n 
-0000000206 00000 n 
-0000000276 00000 n 
-0000000351 00000 n 
-0000000419 00000 n 
-0000000565 00000 n 
-0000002044 00000 n 
-0000002190 00000 n 
-0000003587 00000 n 
-0000003735 00000 n 
-0000005132 00000 n 
-0000005280 00000 n 
-0000007127 00000 n 
-0000007275 00000 n 
-0000008697 00000 n 
-0000008845 00000 n 
-0000010249 00000 n 
-0000010397 00000 n 
+0000000213 00000 n 
+0000000283 00000 n 
+0000000358 00000 n 
+0000000426 00000 n 
+0000000572 00000 n 
+0000002140 00000 n 
+0000002286 00000 n 
+0000003667 00000 n 
+0000003815 00000 n 
+0000005196 00000 n 
+0000005344 00000 n 
+0000007175 00000 n 
+0000007323 00000 n 
+0000008729 00000 n 
+0000008877 00000 n 
+0000010265 00000 n 
+0000010413 00000 n 
 0000012149 00000 n 
 0000012297 00000 n 
-0000013822 00000 n 
-0000013970 00000 n 
-0000015548 00000 n 
-0000015696 00000 n 
-0000017368 00000 n 
-0000017516 00000 n 
-0000019040 00000 n 
-0000019188 00000 n 
-0000020860 00000 n 
-0000021008 00000 n 
-0000022751 00000 n 
-0000022899 00000 n 
+0000013806 00000 n 
+0000013954 00000 n 
+0000015516 00000 n 
+0000015664 00000 n 
+0000017320 00000 n 
+0000017468 00000 n 
+0000018976 00000 n 
+0000019124 00000 n 
+0000020780 00000 n 
+0000020928 00000 n 
+0000022655 00000 n 
+0000022803 00000 n 
+0000024988 00000 n 
+0000025136 00000 n 
 trailer
-<< /Size 34 /Root 1 0 R >>
+<< /Size 36 /Root 1 0 R >>
 startxref
-25100
+28645
 %%EOF

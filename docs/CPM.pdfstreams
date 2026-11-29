@@ -15,7 +15,8 @@ BT /F2 22 Tf 43 784 Td (CPM - technical reference) Tj ET
 0.08 0.14 0.20 rg BT /F1 11 Tf 43 551 Td (11. Forensics, format and validation) Tj ET
 0.08 0.14 0.20 rg BT /F1 11 Tf 43 535 Td (12. Implementation and qualification boundary) Tj ET
 0.08 0.14 0.20 rg BT /F1 11 Tf 43 519 Td (13. Primary sources and implementation boundary) Tj ET
-0.2 0.3 0.4 rg BT /F1 9 Tf 43 32 Td (Historical development and engineering reference | 1) Tj ET
+0.08 0.14 0.20 rg BT /F1 11 Tf 43 501 Td (14. Version 1.0.0 - native algorithms and qualification) Tj ET
+0.2 0.3 0.4 rg BT /F1 9 Tf 43 32 Td (Version 1.0.0 | Native CP/M | 1 / 15) Tj ET
 
 %%Page
 0.06 0.15 0.23 rg 0 768 595 74 re f
@@ -30,7 +31,7 @@ BT /F2 22 Tf 43 784 Td (CPM - technical reference) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 636 Td (selected disk definition. Treating a directory that merely looks plausible as proof) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 622 Td (of format is unsafe. A writable mount needs unambiguous geometry; the provider must) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 608 Td (not guess among compatible profiles.) Tj ET
-0.2 0.3 0.4 rg BT /F1 9 Tf 43 32 Td (Historical development and engineering reference | 2) Tj ET
+0.2 0.3 0.4 rg BT /F1 9 Tf 43 32 Td (Version 1.0.0 | Native CP/M | 2 / 15) Tj ET
 
 %%Page
 0.06 0.15 0.23 rg 0 768 595 74 re f
@@ -45,7 +46,7 @@ BT /F2 22 Tf 43 784 Td (CPM - technical reference) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 636 Td (sector, apply the selected skew and head order, then map to host bytes. Do not) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 622 Td (apply physical skew twice to images already in logical order. Reserved tracks) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 608 Td (contain boot/system material outside the allocation area.) Tj ET
-0.2 0.3 0.4 rg BT /F1 9 Tf 43 32 Td (Historical development and engineering reference | 3) Tj ET
+0.2 0.3 0.4 rg BT /F1 9 Tf 43 32 Td (Version 1.0.0 | Native CP/M | 3 / 15) Tj ET
 
 %%Page
 0.06 0.15 0.23 rg 0 768 595 74 re f
@@ -64,7 +65,7 @@ BT /F2 22 Tf 43 784 Td (CPM - technical reference) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 570 Td (The retained cpmtools decoder derives sector and track addressing from) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 556 Td (secLength, sectrk, boottrk and blksiz. Skew and user-area identity belong to) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 542 Td (the selected disk profile.) Tj ET
-0.2 0.3 0.4 rg BT /F1 9 Tf 43 32 Td (Historical development and engineering reference | 4) Tj ET
+0.2 0.3 0.4 rg BT /F1 9 Tf 43 32 Td (Version 1.0.0 | Native CP/M | 4 / 15) Tj ET
 
 %%Page
 0.06 0.15 0.23 rg 0 768 595 74 re f
@@ -79,7 +80,7 @@ BT /F2 22 Tf 43 784 Td (CPM - technical reference) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 636 Td (that the total mapped sectors fit the source image. Real profiles may require) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 622 Td (container offsets, explicit boot-sector counts, side ordering or track skew. Do not) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 608 Td (mistake the allocation area for the first payload block.) Tj ET
-0.2 0.3 0.4 rg BT /F1 9 Tf 43 32 Td (Historical development and engineering reference | 5) Tj ET
+0.2 0.3 0.4 rg BT /F1 9 Tf 43 32 Td (Version 1.0.0 | Native CP/M | 5 / 15) Tj ET
 
 %%Page
 0.06 0.15 0.23 rg 0 768 595 74 re f
@@ -94,7 +95,7 @@ BT /F2 22 Tf 43 784 Td (CPM - technical reference) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 636 Td (read-only, system and, on later systems, archive status. Names are space-padded 8.3) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 622 Td (identities, normally uppercase. User area is part of the file key, not a) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 608 Td (hierarchical directory or a distinct user permission object.) Tj ET
-0.2 0.3 0.4 rg BT /F1 9 Tf 43 32 Td (Historical development and engineering reference | 6) Tj ET
+0.2 0.3 0.4 rg BT /F1 9 Tf 43 32 Td (Version 1.0.0 | Native CP/M | 6 / 15) Tj ET
 
 %%Page
 0.06 0.15 0.23 rg 0 768 595 74 re f
@@ -112,7 +113,7 @@ BT /F2 22 Tf 43 784 Td (CPM - technical reference) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 594 Td (128. CP/M 2.2 and Plus differ in maximum extent numbers; use revision-specific) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 580 Td (high-bit rules. Do not confuse physical directory entries with contiguous disk) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 566 Td (extents.) Tj ET
-0.2 0.3 0.4 rg BT /F1 9 Tf 43 32 Td (Historical development and engineering reference | 7) Tj ET
+0.2 0.3 0.4 rg BT /F1 9 Tf 43 32 Td (Version 1.0.0 | Native CP/M | 7 / 15) Tj ET
 
 %%Page
 0.06 0.15 0.23 rg 0 768 595 74 re f
@@ -128,7 +129,7 @@ BT /F2 22 Tf 43 784 Td (CPM - technical reference) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 622 Td (15872. A real physical-sector image may need a profile-specific skew transformation) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 608 Td (before applying these byte positions. Do not infer the exact last byte of a binary) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 594 Td (file from CP/M 2.2 record counts.) Tj ET
-0.2 0.3 0.4 rg BT /F1 9 Tf 43 32 Td (Historical development and engineering reference | 8) Tj ET
+0.2 0.3 0.4 rg BT /F1 9 Tf 43 32 Td (Version 1.0.0 | Native CP/M | 8 / 15) Tj ET
 
 %%Page
 0.06 0.15 0.23 rg 0 768 595 74 re f
@@ -144,7 +145,7 @@ BT /F2 22 Tf 43 784 Td (CPM - technical reference) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 622 Td (record count; CP/M Plus can supply last-record byte information, depending on) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 608 Td (revision. A text EOF marker such as 0x1A is a convention, not a universal binary) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 594 Td (length delimiter. Preserve unknown attribute flags and metadata record types.) Tj ET
-0.2 0.3 0.4 rg BT /F1 9 Tf 43 32 Td (Historical development and engineering reference | 9) Tj ET
+0.2 0.3 0.4 rg BT /F1 9 Tf 43 32 Td (Version 1.0.0 | Native CP/M | 9 / 15) Tj ET
 
 %%Page
 0.06 0.15 0.23 rg 0 768 595 74 re f
@@ -161,7 +162,7 @@ BT /F2 22 Tf 43 784 Td (CPM - technical reference) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 608 Td (and recovery ordering must be specified and tested for the chosen revision. Rename) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 594 Td (all extent records consistently. Erasing a file changes status to 0xE5; old bytes) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 580 Td (and pointers may remain until reused.) Tj ET
-0.2 0.3 0.4 rg BT /F1 9 Tf 43 32 Td (Historical development and engineering reference | 10) Tj ET
+0.2 0.3 0.4 rg BT /F1 9 Tf 43 32 Td (Version 1.0.0 | Native CP/M | 10 / 15) Tj ET
 
 %%Page
 0.06 0.15 0.23 rg 0 768 595 74 re f
@@ -177,7 +178,7 @@ BT /F2 22 Tf 43 784 Td (CPM - technical reference) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 622 Td (name/user values and timestamp format. Do not treat passwords as ordinary file) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 608 Td (metadata or silently discard an unknown protection record. A generic reader should) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 594 Td (refuse unrecognized directory types for writes.) Tj ET
-0.2 0.3 0.4 rg BT /F1 9 Tf 43 32 Td (Historical development and engineering reference | 11) Tj ET
+0.2 0.3 0.4 rg BT /F1 9 Tf 43 32 Td (Version 1.0.0 | Native CP/M | 11 / 15) Tj ET
 
 %%Page
 0.06 0.15 0.23 rg 0 768 595 74 re f
@@ -194,7 +195,7 @@ BT /F2 22 Tf 43 784 Td (CPM - technical reference) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 608 Td (128/129-record transitions, EXM>0, 8- and 16-bit pointers, multiple users,) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 594 Td (duplicate names, sparse records, full directory, reserved blocks, skewed and) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 580 Td (unskewed images, deleted records, corrupt extents and interrupted writes.) Tj ET
-0.2 0.3 0.4 rg BT /F1 9 Tf 43 32 Td (Historical development and engineering reference | 12) Tj ET
+0.2 0.3 0.4 rg BT /F1 9 Tf 43 32 Td (Version 1.0.0 | Native CP/M | 12 / 15) Tj ET
 
 %%Page
 0.06 0.15 0.23 rg 0 768 595 74 re f
@@ -212,7 +213,7 @@ BT /F2 22 Tf 43 784 Td (CPM - technical reference) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 594 Td (README and qualification records. The intended package paths are) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 580 Td (/System/Filesystems/ and /System/Resources/Documentation/; the reference is not an) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 566 Td (installation or release-status claim.) Tj ET
-0.2 0.3 0.4 rg BT /F1 9 Tf 43 32 Td (Historical development and engineering reference | 13) Tj ET
+0.2 0.3 0.4 rg BT /F1 9 Tf 43 32 Td (Version 1.0.0 | Native CP/M | 13 / 15) Tj ET
 
 %%Page
 0.06 0.15 0.23 rg 0 768 595 74 re f
@@ -235,4 +236,36 @@ BT /F2 22 Tf 43 784 Td (CPM - technical reference) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 504 Td (Retained source:) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 490 Td (https://github.com/Infiltrator-Projects/Filesystems/blob/101026021d9088d80b7f0f) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 476 Td (472d9061f0e2c688a3/native/filesystems/cpm/userspace/cpmfs.c \(blob 5de3cff97a\).) Tj ET
-0.2 0.3 0.4 rg BT /F1 9 Tf 43 32 Td (Historical development and engineering reference | 14) Tj ET
+0.2 0.3 0.4 rg BT /F1 9 Tf 43 32 Td (Version 1.0.0 | Native CP/M | 14 / 15) Tj ET
+%%Page
+0.06 0.15 0.23 rg 0 768 595 74 re f
+1 1 1 rg BT /F2 10 Tf 43 811 Td (INFILTRATOR / FILESYSTEM ENGINEERING) Tj ET
+BT /F2 22 Tf 43 784 Td (CPM - technical reference) Tj ET
+0.08 0.14 0.20 rg BT /F2 14 Tf 43 736 Td (14. Version 1.0.0 - native algorithms and qualification) Tj ET
+0.08 0.14 0.20 rg BT /F3 10 Tf 43 712 Td (Allocation uses one bit per block and prefers the previous block's successor,) Tj ET
+0.08 0.14 0.20 rg BT /F3 10 Tf 43 698 Td (then searches outward. Copy-on-write reservations precede data writes; exact) Tj ET
+0.08 0.14 0.20 rg BT /F3 10 Tf 43 684 Td (in-memory undo data supports full-disk overwrite under an exclusive lease.) Tj ET
+0.08 0.14 0.20 rg BT /F3 10 Tf 43 658 Td (Name and extent indices compare exact keys on collisions. Per-file slot chains) Tj ET
+0.08 0.14 0.20 rg BT /F3 10 Tf 43 644 Td (replace repeated directory searches. Tables are sized to the media geometry.) Tj ET
+0.08 0.14 0.20 rg BT /F3 10 Tf 43 630 Td (Only changed native directory and DateStamper sectors are written, flushed,) Tj ET
+0.08 0.14 0.20 rg BT /F3 10 Tf 43 616 Td (then verified. Stable-extent changes update accounting incrementally; namespace) Tj ET
+0.08 0.14 0.20 rg BT /F3 10 Tf 43 602 Td (changes rebuild indices. CHECK independently reads and compares actual media.) Tj ET
+0.08 0.14 0.20 rg BT /F3 10 Tf 43 588 Td (Diagnostic logs identify malformed records and conflicting native blocks.) Tj ET
+0.08 0.14 0.20 rg BT /F2 14 Tf 43 562 Td (Independent qualification) Tj ET
+0.08 0.14 0.20 rg BT /F3 10 Tf 43 538 Td (Run 46226684257 passed the replacement harness on revision bd28539bf8852.) Tj ET
+0.08 0.14 0.20 rg BT /F3 10 Tf 43 524 Td (200,000 seeded operations; eight independent concurrent volumes and 16,000) Tj ET
+0.08 0.14 0.20 rg BT /F3 10 Tf 43 510 Td (mutation/read cycles; 8,192 directory slots; full-disk rollback; detection and) Tj ET
+0.08 0.14 0.20 rg BT /F3 10 Tf 43 496 Td (rollback of post-flush metadata corruption; all five cpmtools OS conventions;) Tj ET
+0.08 0.14 0.20 rg BT /F3 10 Tf 43 482 Td (skewed sectors and offsets; sanitizers; aggressive and freestanding builds.) Tj ET
+0.08 0.14 0.20 rg BT /F2 14 Tf 43 456 Td (Measured resource use) Tj ET
+0.08 0.14 0.20 rg BT /F3 10 Tf 43 432 Td (PCW180 largest mount allocation: 1,082,528 -> 10,134 bytes \(99.06% smaller\).) Tj ET
+0.08 0.14 0.20 rg BT /F3 10 Tf 43 418 Td (Mount reads: 5 -> 2. 4,000-byte file read: 8 -> 5 host reads.) Tj ET
+0.08 0.14 0.20 rg BT /F3 10 Tf 43 404 Td (A stable-extent 4,096-byte overwrite on an 8,192-slot volume used two reads) Tj ET
+0.08 0.14 0.20 rg BT /F3 10 Tf 43 390 Td (and two writes. These are test-fixture measurements, not physical benchmarks.) Tj ET
+0.08 0.14 0.20 rg BT /F2 14 Tf 43 364 Td (Acceptance boundary) Tj ET
+0.08 0.14 0.20 rg BT /F3 10 Tf 43 340 Td (Native disk format and Common V2 ABI are unchanged. Caller serialization is) Tj ET
+0.08 0.14 0.20 rg BT /F3 10 Tf 43 326 Td (required for overlapping operations on one volume. No journal or guaranteed) Tj ET
+0.08 0.14 0.20 rg BT /F3 10 Tf 43 312 Td (rollback after loss of the mounted session. Original hardware and actual UEFI) Tj ET
+0.08 0.14 0.20 rg BT /F3 10 Tf 43 298 Td (execution remain unverified; consumer UI and container decoding are separate.) Tj ET
+0.08 0.14 0.20 rg BT /F3 10 Tf 43 284 Td (Local Latitude qualification and final release publication are separate gates.) Tj ET
+0.2 0.3 0.4 rg BT /F1 9 Tf 43 32 Td (Version 1.0.0 | Native CP/M | 15 / 15) Tj ET
