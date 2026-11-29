@@ -7,7 +7,7 @@ case "$1" in
     aggressive) flags='-O3 -march=native -flto';;
     *) exit 2;;
 esac
-test "$(git hash-object Libraries/include/infiltratr/filesystem_module_v2.h)" = 90730b68a53ecf6a6e304c789501f29c17c728c7
+test "$(git hash-object Libraries/include/infiltratr/filesystem_module_v2.h)" = a0ffec018037e2b86874b0b6dd8209dc8851e749
 make clean
 make CFLAGS="$flags" check
 # The hosted provider is installed; import-free development tests do not qualify firmware.

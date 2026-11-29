@@ -14,7 +14,10 @@
 #define PROFILE 1u
 typedef struct {
     uint32_t bytes,base,block,blocks,dir_blocks,slots,pointers,factor,extent,variant;
+    uint32_t sector,sectors,tracks,boot,offset,wide,os,max_extents;
+    uint16_t skew[256],inverse[256];
 } Geometry;
+enum {CPM22,CPM3,P2DOS,ISX,ZSYS};
 
 typedef struct {
     uint8_t user;
@@ -67,49 +70,205 @@ static int native_name(const uint8_t *d,char *name)
  * diskdefs and is not safely autodetectable through this ABI. */
 static const uint8_t spec180[8]={0,0,40,9,2,1,3,2};
 static const uint8_t spec720[8]={3,1,80,9,2,2,4,4};
+static int build_geometry(Geometry *g,uint64_t bytes,uint32_t sector,uint32_t tracks,
+                          uint32_t sectors,uint32_t block,uint32_t slots,uint32_t boot,
+                          uint32_t offset,uint32_t os,uint32_t factor,uint32_t reserved)
+{
+    if(sector<128||sector>MAX_BLOCK||(sector&(sector-1))||
+       block<1024||block>MAX_BLOCK||(block&(block-1))||block%sector||
+       !tracks||!sectors||sectors>256||!slots||slots>MAX_SLOTS||boot>=tracks||
+       bytes>UINT32_MAX||bytes!=(uint64_t)offset+(uint64_t)tracks*sectors*sector)
+        return IFS_FS_UNSUPPORTED;
+    uint64_t base=(uint64_t)offset+(uint64_t)boot*sectors*sector;
+    uint32_t blocks=(uint32_t)((bytes-base)/block),dir_blocks=(slots*32u+block-1u)/block;
+    if(reserved>dir_blocks)dir_blocks=reserved;
+    uint32_t wide=blocks>=256,capacity=(wide?8u:16u)*block/LOGICAL_EXTENT;
+    if(!factor)factor=capacity;
+    if(!blocks||blocks>MAX_BLOCKS||dir_blocks>=blocks||!factor||factor>capacity||
+       capacity%factor||factor*LOGICAL_EXTENT%block)return IFS_FS_UNSUPPORTED;
+    *g=(Geometry){.bytes=(uint32_t)bytes,.base=(uint32_t)base,.block=block,.blocks=blocks,
+        .dir_blocks=dir_blocks,.slots=slots,.pointers=factor*LOGICAL_EXTENT/block,
+        .factor=factor,.extent=factor*LOGICAL_EXTENT,.variant=4,.sector=sector,
+        .sectors=sectors,.tracks=tracks,.boot=boot,.offset=offset,.wide=wide,.os=os,
+        .max_extents=os==CPM22?512u:MAX_EXTENTS};
+    for(unsigned i=0;i<sectors;i++)g->skew[i]=g->inverse[i]=(uint16_t)i;
+    return IFS_FS_OK;
+}
 static int parse_spec(const uint8_t *s,uint64_t bytes,Geometry *g)
 {
     if((s[0]!=0&&s[0]!=3)||!s[2]||!s[3]||s[4]>5||s[6]<3||s[6]>7||!s[7])
         return IFS_FS_UNSUPPORTED;
-    uint32_t sector=128u<<s[4],track=sector*s[3],tracks=s[2];
+    uint32_t sector=128u<<s[4],tracks=s[2],block=128u<<s[6];
     if(s[1]&3u)tracks*=2;
-    if(s[5]>=tracks||track*tracks!=bytes)return IFS_FS_UNSUPPORTED;
-    uint32_t block=128u<<s[6],base=track*s[5],blocks=(uint32_t)(bytes-base)/block;
-    uint32_t pointers=blocks<256?16:8,extent=block*pointers,slots=block*s[7]/32;
-    if(!base||blocks>MAX_BLOCKS||s[7]>=blocks||slots>MAX_SLOTS||
-       extent<LOGICAL_EXTENT||extent%LOGICAL_EXTENT||extent>MAX_FILE)
-        return IFS_FS_UNSUPPORTED;
-    *g=(Geometry){.bytes=(uint32_t)bytes,.base=base,.block=block,.blocks=blocks,
-      .dir_blocks=s[7],.slots=slots,.pointers=pointers,.factor=extent/LOGICAL_EXTENT,
-      .extent=extent,.variant=equal(s,spec180,8)?1u:equal(s,spec720,8)?2u:3u};
+    int rc=build_geometry(g,bytes,sector,tracks,s[3],block,block*s[7]/32,
+                           s[5],0,CPM3,0,s[7]);
+    if(!rc)g->variant=equal(s,spec180,8)?1u:equal(s,spec720,8)?2u:3u;
+    return rc;
+}
+static int whitespace(unsigned c){return c==' '||c=='\t'||c=='\r';}
+static int token(const uint8_t *p,unsigned n,const char *s)
+{
+    unsigned i=0;while(s[i])i++;
+    return i==n&&equal(p,(const uint8_t*)s,n);
+}
+static int number(const uint8_t *p,unsigned n,uint32_t *value,unsigned *used)
+{
+    uint32_t x=0;unsigned i=0;
+    while(i<n&&p[i]>='0'&&p[i]<='9'){
+        unsigned digit=p[i++]-'0';if(x>(UINT32_MAX-digit)/10u)return IFS_FS_INVALID;
+        x=x*10u+digit;
+    }
+    if(!i)return IFS_FS_INVALID;
+    *value=x;*used=i;return IFS_FS_OK;
+}
+/* One explicit cpmtools diskdef, not a heuristic search over known sizes.
+ * Transport remains generic Common V2 options; only CPM interprets it.
+ * Sector skew is applied by this provider, including partial native
+ * sectors over a larger host I/O granularity. */
+static int parse_diskdef(const void *data,uint32_t bytes,uint64_t volume,Geometry *g)
+{
+    const uint8_t *s=data;
+    uint32_t sector=0,tracks=0,sectors=0,block=0,slots=0,boot=0,offset=0,
+        skew=1,os=CPM22,factor=0,reserved=0;
+    uint16_t table[256];unsigned table_count=0,seen=0,opened=0,closed=0;
+    for(uint32_t at=0;at<bytes;){
+        uint32_t start=at,end=at;
+        while(at<bytes&&s[at]!='\n'){if(s[at]==0)return IFS_FS_INVALID;at++;}
+        end=at;if(at<bytes)at++;
+        for(uint32_t i=start;i<end;i++)if(s[i]=='#'||s[i]==';'){end=i;break;}
+        while(start<end&&whitespace(s[start]))start++;
+        while(end>start&&whitespace(s[end-1]))end--;
+        if(start==end)continue;
+        uint32_t key=start;while(start<end&&!whitespace(s[start]))start++;
+        unsigned keylen=start-key;while(start<end&&whitespace(s[start]))start++;
+        const uint8_t *v=s+start;unsigned n=end-start;
+        if(token(s+key,keylen,"diskdef")){if(opened||closed||!n)return IFS_FS_INVALID;opened=1;continue;}
+        if(token(s+key,keylen,"end")){if(!opened||closed||n)return IFS_FS_INVALID;closed=1;continue;}
+        if(!opened||closed||!n)return IFS_FS_INVALID;
+        if(token(s+key,keylen,"os")){
+            if(seen&256u)return IFS_FS_INVALID;
+            seen|=256u;
+            if(token(v,n,"2.2"))os=CPM22;else if(token(v,n,"3"))os=CPM3;
+            else if(token(v,n,"p2dos"))os=P2DOS;else if(token(v,n,"isx"))os=ISX;
+            else if(token(v,n,"zsys"))os=ZSYS;else return IFS_FS_UNSUPPORTED;
+            continue;
+        }
+        if(token(s+key,keylen,"libdsk:format"))continue; /* raw layout supplied explicitly */
+        if(token(s+key,keylen,"skewtab")){
+            if(seen&512u)return IFS_FS_INVALID;
+            seen|=512u;unsigned i=0;
+            while(i<n){
+                uint32_t x;unsigned used;
+                if(table_count==256||number(v+i,n-i,&x,&used)||x>255)return IFS_FS_INVALID;
+                table[table_count++]=(uint16_t)x;i+=used;
+                while(i<n&&whitespace(v[i]))i++;
+                if(i<n&&v[i]==','){i++;while(i<n&&whitespace(v[i]))i++;}
+                else if(i<n&&!(v[i]>='0'&&v[i]<='9'))return IFS_FS_INVALID;
+            }
+            continue;
+        }
+        uint32_t *field=NULL,bit=0;
+        if(token(s+key,keylen,"seclen")){field=&sector;bit=1;}
+        else if(token(s+key,keylen,"tracks")){field=&tracks;bit=2;}
+        else if(token(s+key,keylen,"sectrk")){field=&sectors;bit=4;}
+        else if(token(s+key,keylen,"blocksize")){field=&block;bit=8;}
+        else if(token(s+key,keylen,"maxdir")){field=&slots;bit=16;}
+        else if(token(s+key,keylen,"boottrk")){field=&boot;bit=32;}
+        else if(token(s+key,keylen,"offset")){field=&offset;bit=64;}
+        else if(token(s+key,keylen,"skew")){field=&skew;bit=128;}
+        else if(token(s+key,keylen,"logicalextents")){field=&factor;bit=1024;}
+        else if(token(s+key,keylen,"reservedblocks")){field=&reserved;bit=2048;}
+        else return IFS_FS_UNSUPPORTED;
+        if(seen&bit)return IFS_FS_INVALID;
+        seen|=bit;uint32_t x;unsigned used;
+        if(number(v,n,&x,&used))return IFS_FS_INVALID;
+        if(used<n){
+            if(field!=&offset)return IFS_FS_INVALID;
+            unsigned ch=(unsigned)upper((char)v[used++]);uint64_t mul=1;
+            if(ch=='K')mul=1024;else if(ch=='M')mul=1048576;
+            else if(ch=='T'){if(!sector||!sectors)return IFS_FS_INVALID;mul=(uint64_t)sector*sectors;}
+            else if(ch=='S'){if(!sector)return IFS_FS_INVALID;mul=sector;}
+            else return IFS_FS_INVALID;
+            /* cpmtools accepts conventional suffixes KB, MB, trk, sec. */
+            while(used<n){unsigned q=v[used++];if(!((q>='A'&&q<='Z')||(q>='a'&&q<='z')))return IFS_FS_INVALID;}
+            if(mul*x>UINT32_MAX)return IFS_FS_INVALID;
+            x=(uint32_t)(mul*x);
+        }
+        *field=x;
+    }
+    if(!opened||!closed||(seen&31u)!=31u||((seen&128u)&&(seen&512u)))return IFS_FS_INVALID;
+    int rc=build_geometry(g,volume,sector,tracks,sectors,block,slots,boot,offset,os,factor,reserved);
+    if(rc)return rc;
+    if(table_count&&table_count!=sectors)return IFS_FS_INVALID;
+    if(!table_count&&(!skew||skew>sectors))return IFS_FS_INVALID;
+    uint8_t occupied[256];zero(occupied,sizeof(occupied));
+    unsigned j=0;
+    for(unsigned i=0;i<sectors;i++){
+        if(table_count)j=table[i];
+        else while(occupied[j])j=(j+1u)%sectors;
+        if(j>=sectors||occupied[j])return IFS_FS_INVALID;
+        occupied[j]=1;g->skew[i]=(uint16_t)j;g->inverse[j]=(uint16_t)i;
+        if(!table_count)j=(j+skew)%sectors;
+    }
     return IFS_FS_OK;
 }
 static int geometry(const IfsFsHostRuntimeV2 *h,Geometry *g)
 {
-    uint8_t b[512];
+    uint8_t b[512];const void *options;uint32_t bytes;
     if(!ifs_fs_host_v2_valid(h))return IFS_FS_INVALID;
+    int rc=ifs_fs_host_options_v2(h,"cpm",&options,&bytes);
+    if(rc==IFS_FS_OK)return parse_diskdef(options,bytes,h->volume_bytes,g);
+    if(rc!=IFS_FS_NOT_FOUND)return rc;
     if(h->volume_bytes<512||h->volume_bytes>UINT32_MAX)return IFS_FS_NOT_FOUND;
-    int rc=ifs_fs_host_read_bytes_v2(h,0,b,sizeof(b));if(rc)return rc;
+    rc=ifs_fs_host_read_bytes_v2(h,0,b,sizeof(b));if(rc)return rc;
     if((b[0]==0xe9u||b[0]==0xebu)&&
        equal(b+0x2b,(const uint8_t*)"CP/M",4)&&
        equal(b+0x33,(const uint8_t*)"DSK",3)&&
        equal(b+0x7c,(const uint8_t*)"CP/M",4))
         return parse_spec(b+128,h->volume_bytes,g);
-    /* Only established standard profiles identify direct unmarked boot
-     * specifications. Arbitrary raw bytes are not accepted as geometry. */
     if(equal(b,spec180,8)||equal(b,spec720,8))
         return parse_spec(b,h->volume_bytes,g);
     return IFS_FS_NOT_FOUND;
 }
+static uint64_t data_offset(const Geometry *g,uint64_t at)
+{
+    uint64_t logical=at/g->sector;
+    uint64_t physical=(logical/g->sectors)*g->sectors+g->skew[logical%g->sectors];
+    return g->base+physical*g->sector+at%g->sector;
+}
+static int data_read(Volume *v,uint64_t at,void *out,uint32_t n)
+{
+    if(at>(uint64_t)v->g.blocks*v->g.block||n>(uint64_t)v->g.blocks*v->g.block-at)return IFS_FS_INVALID;
+    uint8_t *p=out;
+    while(n){
+        uint32_t chunk=v->g.sector-(uint32_t)(at%v->g.sector);if(chunk>n)chunk=n;
+        int rc=ifs_fs_host_read_bytes_v2(v->host,data_offset(&v->g,at),p,chunk);if(rc)return rc;
+        p+=chunk;at+=chunk;n-=chunk;
+    }
+    return IFS_FS_OK;
+}
+#ifndef IFS_FREESTANDING
+static int data_write(Volume *v,uint64_t at,const void *in,uint32_t n)
+{
+    if(at>(uint64_t)v->g.blocks*v->g.block||n>(uint64_t)v->g.blocks*v->g.block-at)return IFS_FS_INVALID;
+    const uint8_t *p=in;
+    while(n){
+        uint32_t chunk=v->g.sector-(uint32_t)(at%v->g.sector);if(chunk>n)chunk=n;
+        int rc=ifs_fs_host_write_bytes_v2(v->host,data_offset(&v->g,at),p,chunk);if(rc)return rc;
+        p+=chunk;at+=chunk;n-=chunk;
+    }
+    return IFS_FS_OK;
+}
+#endif
 static unsigned record_extent(const uint8_t *d){return (d[12]&31u)|((d[14]&63u)<<5);}
 static uint32_t record_size(Volume *v,const uint8_t *d)
 {
-    uint32_t tail=d[15]?((uint32_t)d[15]-1u)*128u+(d[13]?d[13]:128u):0u;
+    uint32_t tail=d[15]?((uint32_t)d[15]-1u)*128u+(v->g.os==ISX?128u-d[13]:(d[13]?d[13]:128u)):0u;
     return (record_extent(d)%v->g.factor)*LOGICAL_EXTENT+tail;
 }
 static unsigned pointer(Volume *v,const uint8_t *d,unsigned i)
 {
-    return v->g.pointers==16?d[16+i]:(unsigned)d[16+2*i]|((unsigned)d[17+2*i]<<8);
+    return !v->g.wide?d[16+i]:(unsigned)d[16+2*i]|((unsigned)d[17+2*i]<<8);
 }
 static unsigned slot_for(Volume *v,File *f,unsigned group)
 {
@@ -124,7 +283,7 @@ static unsigned file_block(Volume *v,File *f,unsigned i)
 }
 static int decode(Volume *v)
 {
-    int rc=ifs_fs_host_read_bytes_v2(v->host,v->g.base,v->dir,v->g.slots*32u);
+    int rc=data_read(v,0,v->dir,v->g.slots*32u);
     if(rc)return rc;
     zero(v->allocated,sizeof(v->allocated));zero(v->files,sizeof(v->files));
     zero(v->slot_owner,sizeof(v->slot_owner));zero(v->slot_group,sizeof(v->slot_group));
@@ -152,9 +311,10 @@ static int decode(Volume *v)
         }
         /* Password records and high user IDs have different semantics;
          * refusing the volume avoids exposing password-protected files. */
-        if(d[0]>15u)return IFS_FS_UNSUPPORTED;
+        if(d[0]>31u||(d[0]>15u&&v->g.os==CPM3))return IFS_FS_UNSUPPORTED;
         if((d[12]&0xe0u)||(d[14]&0xc0u)||d[15]>128u||d[13]>127u||
            (!d[15]&&d[13]))return IFS_FS_CORRUPT;
+        if(record_extent(d)>=v->g.max_extents)return IFS_FS_CORRUPT;
         unsigned ext=record_extent(d)/v->g.factor;
         char name[13];rc=native_name(d,name);if(rc)return rc;
         unsigned f;
@@ -169,10 +329,10 @@ static int decode(Volume *v)
         v->slot_owner[slot]=(uint16_t)(f+1u);v->slot_group[slot]=(uint16_t)ext;
         uint32_t bytes=record_size(v,d),needed=(bytes+v->g.block-1u)/v->g.block;
         if(bytes>v->g.extent)return IFS_FS_CORRUPT;
-        for(unsigned k=0;k<v->g.pointers;k++){
+        for(unsigned k=0;k<(v->g.wide?8u:16u);k++){
             unsigned block=pointer(v,d,k);
             if(!block)continue;
-            if(k>=needed)return IFS_FS_UNSUPPORTED;
+            if(k>=needed||k>=v->g.pointers)return IFS_FS_UNSUPPORTED;
             if(block<v->g.dir_blocks||block>=v->g.blocks||v->allocated[block])return IFS_FS_CORRUPT;
             v->allocated[block]=1;v->used++;
         }
@@ -228,13 +388,13 @@ static int unmount_volume(void *volume)
 }
 static int resolve(Volume *v,const char *path,unsigned *user,File **file)
 {
-    *file=NULL;*user=16;
+    *file=NULL;*user=32;
     if(!v||!path||path[0]!='/')return IFS_FS_INVALID;
     if(v->stale)return IFS_FS_BUSY;
     if(!path[1])return IFS_FS_OK;
-    if(!path[2]||path[1]<'0'||path[1]>'1'||path[2]<'0'||path[2]>'9')return IFS_FS_NOT_FOUND;
+    if(!path[2]||path[1]<'0'||path[1]>'3'||path[2]<'0'||path[2]>'9')return IFS_FS_NOT_FOUND;
     *user=(unsigned)(path[1]-'0')*10u+(unsigned)(path[2]-'0');
-    if(*user>=16u)return IFS_FS_NOT_FOUND;
+    if(*user>=(v->g.os==CPM3?16u:32u))return IFS_FS_NOT_FOUND;
     if(!path[3])return IFS_FS_OK;
     if(path[3]!='/')return IFS_FS_NOT_FOUND;
     char name[13];unsigned n=0;
@@ -313,7 +473,7 @@ static int stat_path(void *volume,const char *path,IfsFsEntryV2 *e)
 {
     unsigned user;File *f;int rc=resolve(volume,path,&user,&f);if(rc)return rc;
     if(f){rc=entry(e,f->name,IFS_FS_ENTRY_FILE,f->size);if(!rc)e->attributes=attributes(volume,f);return rc;}
-    if(user==16u)return entry(e,"/",IFS_FS_ENTRY_DIRECTORY,0);
+    if(user==32u)return entry(e,"/",IFS_FS_ENTRY_DIRECTORY,0);
     char name[3];area(user,name);return entry(e,name,IFS_FS_ENTRY_DIRECTORY,0);
 }
 static int list_path(void *volume,const char *path,uint32_t index,IfsFsEntryV2 *e)
@@ -322,8 +482,8 @@ static int list_path(void *volume,const char *path,uint32_t index,IfsFsEntryV2 *
     if(f)return IFS_FS_INVALID;
     /* The 16 logical user areas are an interface namespace, not on-disk
      * hierarchical directories or invented file records. */
-    if(user==16u){
-        if(index>=16u)return IFS_FS_END;
+    if(user==32u){
+        if(index>=(v->g.os==CPM3?16u:32u))return IFS_FS_END;
         char name[3];area(index,name);return entry(e,name,IFS_FS_ENTRY_DIRECTORY,0);
     }
     for(unsigned i=0;i<v->count;i++)if(v->files[i].user==user){
@@ -343,7 +503,7 @@ static int read_path(void *volume,const char *path,uint64_t offset,void *destina
         if(physical>=v->g.blocks)return IFS_FS_CORRUPT;
         if(n>length)n=length;
         if(physical) {
-            rc=ifs_fs_host_read_bytes_v2(v->host,v->g.base+(uint64_t)physical*v->g.block+skip,out,n);
+            rc=data_read(v,(uint64_t)physical*v->g.block+skip,out,n);
             if(rc)return rc;
         } else zero(out,n);
         offset+=n;out+=n;length-=n;
@@ -355,9 +515,13 @@ static int read_path(void *volume,const char *path,uint64_t offset,void *destina
 static unsigned space_state(Volume *v,uint64_t at,uint64_t *end)
 {
     if(at<v->g.base){*end=v->g.base;return IFS_FS_SPACE_RESERVED;}
-    if(at>=v->g.base+v->g.blocks*v->g.block){*end=v->g.bytes;return IFS_FS_SPACE_RESERVED;}
-    unsigned b=(unsigned)((at-v->g.base)/v->g.block);
-    *end=v->g.base+(uint64_t)(b+1)*v->g.block;
+    uint64_t physical=(at-v->g.base)/v->g.sector;
+    uint64_t logical=(physical/v->g.sectors)*v->g.sectors+v->g.inverse[physical%v->g.sectors];
+    uint64_t relative=logical*v->g.sector+(at-v->g.base)%v->g.sector;
+    *end=v->g.base+(physical+1)*v->g.sector;
+    if(*end>v->g.bytes)*end=v->g.bytes;
+    unsigned b=(unsigned)(relative/v->g.block);
+    if(b>=v->g.blocks)return IFS_FS_SPACE_RESERVED;
     return v->allocated[b]?IFS_FS_SPACE_ALLOCATED:IFS_FS_SPACE_FREE;
 }
 static int allocation(void *volume,uint64_t first,IfsFsAllocationRangeV2 *out,uint32_t cap,uint32_t *written)
@@ -389,12 +553,12 @@ static int writable(Volume *v)
      * rules. Do not overwrite a directory that contains them. */
     return v->special?IFS_FS_UNSUPPORTED:IFS_FS_OK;
 }
-static int encode_path(const char *path,unsigned *user,uint8_t name[11])
+static int encode_path(Volume *v,const char *path,unsigned *user,uint8_t name[11])
 {
     if(!path||path[0]!='/'||!path[1]||!path[2]||path[3]!='/')return IFS_FS_INVALID;
-    if(path[1]<'0'||path[1]>'1'||path[2]<'0'||path[2]>'9')return IFS_FS_INVALID;
+    if(path[1]<'0'||path[1]>'3'||path[2]<'0'||path[2]>'9')return IFS_FS_INVALID;
     *user=(unsigned)(path[1]-'0')*10u+(unsigned)(path[2]-'0');
-    if(*user>=16)return IFS_FS_INVALID;
+    if(*user>=(v->g.os==CPM3?16u:32u))return IFS_FS_INVALID;
     for(unsigned i=0;i<11;i++)name[i]=' ';
     unsigned n=0,ext=0;int dot=0;
     for(const char *p=path+4;*p;p++) {
@@ -416,7 +580,7 @@ static int protected_file(Volume *v,File *f)
 static int publish(Volume *v,const uint8_t *dir)
 {
     v->stale=1;
-    int rc=ifs_fs_host_write_bytes_v2(v->host,v->g.base,dir,v->g.slots*32u);
+    int rc=data_write(v,0,dir,v->g.slots*32u);
     if(!rc&&v->host->flush(v->host->context))rc=IFS_FS_IO_ERROR;
     if(!rc)rc=decode(v);
     if(!rc){v->stale=0;v->generation++;}
@@ -488,7 +652,7 @@ static int create(void *volume,const char *path,uint32_t type)
 {
     Volume *v=volume;int rc=writable(v);if(rc)return rc;
     if(type!=IFS_FS_ENTRY_FILE)return IFS_FS_UNSUPPORTED;
-    unsigned user;uint8_t name[11];rc=encode_path(path,&user,name);if(rc)return rc;
+    unsigned user;uint8_t name[11];rc=encode_path(v,path,&user,name);if(rc)return rc;
     File *f;rc=resolve(v,path,&user,&f);if(!rc)return IFS_FS_EXISTS;if(rc!=IFS_FS_NOT_FOUND)return rc;
     uint8_t dir[sizeof(v->dir)];copy(dir,v->dir,sizeof(dir));
     for(unsigned i=0;i<v->g.slots;i++)if(dir[i*32]==0xe5){
@@ -512,7 +676,7 @@ static int rename_file(void *volume,const char *old,const char *newpath)
 {
     Volume *v=volume;int rc=writable(v);if(rc)return rc;
     unsigned u,target;File *f,*other;uint8_t name[11];
-    rc=encode_path(newpath,&target,name);if(rc)return rc;
+    rc=encode_path(v,newpath,&target,name);if(rc)return rc;
     rc=resolve(v,old,&u,&f);if(rc)return rc;if(!f)return IFS_FS_UNSUPPORTED;
     if(protected_file(v,f))return IFS_FS_ACCESS;
     rc=resolve(v,newpath,&target,&other);
@@ -530,7 +694,7 @@ static int rename_file(void *volume,const char *old,const char *newpath)
  * extension uses native sparse pointers and clears any old EOF tail. */
 static void set_pointer(Volume *v,uint8_t *d,unsigned i,unsigned block)
 {
-    if(v->g.pointers==16)d[16+i]=(uint8_t)block;
+    if(!v->g.wide)d[16+i]=(uint8_t)block;
     else{d[16+2*i]=(uint8_t)block;d[17+2*i]=(uint8_t)(block>>8);}
 }
 static void set_extent(Volume *v,uint8_t *d,unsigned group,uint32_t size)
@@ -539,7 +703,7 @@ static void set_extent(Volume *v,uint8_t *d,unsigned group,uint32_t size)
     if(size)e+=(size-1u)/LOGICAL_EXTENT;
     unsigned tail=size?((size-1u)%LOGICAL_EXTENT)+1u:0;
     d[12]=(uint8_t)(e&31u);d[14]=(uint8_t)(e>>5);
-    d[13]=(uint8_t)(tail%128u);d[15]=(uint8_t)((tail+127u)/128u);
+    d[13]=(uint8_t)(v->g.os==ISX?(128u-tail%128u)%128u:tail%128u);d[15]=(uint8_t)((tail+127u)/128u);
 }
 static int change(Volume *v,const char *path,uint64_t offset,const void *src,uint32_t bytes,int trunc)
 {
@@ -547,7 +711,8 @@ static int change(Volume *v,const char *path,uint64_t offset,const void *src,uin
     unsigned user;File *f;rc=resolve(v,path,&user,&f);if(rc)return rc;
     if(!f)return IFS_FS_INVALID;
     if(protected_file(v,f))return IFS_FS_ACCESS;
-    if((bytes&&!src)||offset>MAX_FILE||bytes>MAX_FILE-offset)return IFS_FS_INVALID;
+    uint64_t maximum=(uint64_t)v->g.max_extents*LOGICAL_EXTENT;
+    if((bytes&&!src)||offset>maximum||bytes>maximum-offset)return IFS_FS_INVALID;
     uint32_t old=f->size,end=(uint32_t)offset+bytes,size=trunc?(uint32_t)offset:(end>old?end:old);
     if((trunc&&old==size)||(!trunc&&!bytes))return IFS_FS_OK;
     const unsigned block=v->g.block,pointers=v->g.pointers;
@@ -604,14 +769,14 @@ static int change(Volume *v,const char *path,uint64_t offset,const void *src,uin
         unsigned b=file_block(v,f,i);
         if(b&&lo<old){
             unsigned keep=old-lo;if(keep>block)keep=block;
-            rc=ifs_fs_host_read_bytes_v2(v->host,v->g.base+(uint64_t)b*block,data,keep);if(rc)goto done;
+            rc=data_read(v,(uint64_t)b*block,data,keep);if(rc)goto done;
         }
         if(!trunc&&offset<hi&&end>lo){
             uint32_t a=offset>lo?(uint32_t)offset:lo,z=end<hi?end:hi;
             copy(data+a-lo,(const uint8_t*)src+a-(uint32_t)offset,z-a);
         }
         if(size<hi)zero(data+size-lo,hi-size);
-        rc=ifs_fs_host_write_bytes_v2(v->host,v->g.base+(uint64_t)next[i]*block,data,block);if(rc)goto done;
+        rc=data_write(v,(uint64_t)next[i]*block,data,block);if(rc)goto done;
     }
     if(v->host->flush(v->host->context)){rc=IFS_FS_IO_ERROR;goto done;}
     rc=publish(v,dir);
@@ -635,7 +800,11 @@ static int format(const IfsFsHostRuntimeV2 *h,uint32_t variant,const char *label
 {
     if(!ifs_fs_host_v2_valid(h)||flags)return IFS_FS_INVALID;
     const uint8_t *spec=variant==1?spec180:variant==2?spec720:NULL;
-    Geometry g;if(!spec||parse_spec(spec,h->volume_bytes,&g))return IFS_FS_UNSUPPORTED;
+    Geometry g;
+    if(variant==4){const void *options;uint32_t n;int rc=ifs_fs_host_options_v2(h,"cpm",&options,&n);
+        if(rc)return IFS_FS_UNSUPPORTED;
+        rc=parse_diskdef(options,n,h->volume_bytes,&g);if(rc)return rc;
+    }else if(!spec||parse_spec(spec,h->volume_bytes,&g))return IFS_FS_UNSUPPORTED;
     unsigned label_len=0;
     if(label)while(label[label_len]){
         if(label_len>=11||(label[label_len]!=' '&&!valid_char((unsigned char)label[label_len])))return IFS_FS_INVALID;
@@ -643,25 +812,30 @@ static int format(const IfsFsHostRuntimeV2 *h,uint32_t variant,const char *label
     }
     if(h->capabilities&IFS_FS_HOST_READ_ONLY)return IFS_FS_ACCESS;
     uint8_t boot[512],dir[MAX_SLOTS*32];zero(boot,sizeof(boot));
-    boot[0]=0xeb;copy(boot+0x2b,"CP/M",4);copy(boot+0x33,"DSK",3);
-    copy(boot+0x7c,"CP/M",4);copy(boot+128,spec,8);
+    if(spec){boot[0]=0xeb;copy(boot+0x2b,"CP/M",4);copy(boot+0x33,"DSK",3);
+        copy(boot+0x7c,"CP/M",4);copy(boot+128,spec,8);}
     for(unsigned i=0;i<sizeof(dir);i++)dir[i]=0xe5;
+    if(label_len&&g.os!=CPM3)return IFS_FS_UNSUPPORTED;
     if(label_len){zero(dir,32);dir[0]=0x20;dir[12]=1;
         for(unsigned i=0;i<11;i++)dir[i+1]=(uint8_t)(i<label_len?upper(label[i]):' ');
     }
     /* Invalidate the old identity before replacing allocation metadata. */
     uint8_t invalid[512];zero(invalid,sizeof(invalid));
-    int rc=ifs_fs_host_write_bytes_v2(h,0,invalid,sizeof(invalid));
+    Volume *temporary=h->allocate(h->context,sizeof(*temporary));if(!temporary)return IFS_FS_NO_MEMORY;
+    zero(temporary,sizeof(*temporary));temporary->host=h;temporary->g=g;
+    int rc=spec?ifs_fs_host_write_bytes_v2(h,0,invalid,sizeof(invalid)):IFS_FS_OK;
     if(!rc&&h->flush(h->context))rc=IFS_FS_IO_ERROR;
-    if(!rc)rc=ifs_fs_host_write_bytes_v2(h,g.base,dir,g.slots*32u);
+    if(!rc)rc=data_write(temporary,0,dir,g.slots*32u);
     if(!rc&&h->flush(h->context))rc=IFS_FS_IO_ERROR;
-    if(!rc)rc=ifs_fs_host_write_bytes_v2(h,0,boot,sizeof(boot));
+    if(!rc&&spec)rc=ifs_fs_host_write_bytes_v2(h,0,boot,sizeof(boot));
     if(!rc&&h->flush(h->context))rc=IFS_FS_IO_ERROR;
-    return rc;
+    h->release(h->context,temporary);return rc;
 }
 #endif
 /* A logical hole has no physical address. The current Common extent
  * contract has no hole flag; refuse sparse mappings, never invent one. */
+static int linear_geometry(const Geometry *g)
+{for(unsigned i=0;i<g->sectors;i++)if(g->skew[i]!=i)return 0;return 1;}
 static int map_file(void *volume,const char *path,uint64_t first,IfsFsExtentV2 *out,uint32_t cap,uint32_t *written)
 {
     if(!written)return IFS_FS_INVALID;
@@ -671,6 +845,16 @@ static int map_file(void *volume,const char *path,uint64_t first,IfsFsExtentV2 *
     unsigned blocks=(f->size+v->g.block-1)/v->g.block;
     for(unsigned i=0;i<blocks;i++)if(!file_block(v,f,i))return IFS_FS_UNSUPPORTED;
     uint64_t index=0;
+    if(!linear_geometry(&v->g)){
+        for(uint64_t at=0;at<f->size;){
+            unsigned b=file_block(v,f,(unsigned)(at/v->g.block));
+            uint64_t physical=data_offset(&v->g,(uint64_t)b*v->g.block+at%v->g.block);
+            uint64_t n=v->g.sector-at%v->g.sector;if(n>f->size-at)n=f->size-at;
+            if(index++>=first&&*written<cap)out[(*written)++]=(IfsFsExtentV2){at,physical,n,0,0};
+            at+=n;
+        }
+        return *written?IFS_FS_OK:IFS_FS_END;
+    }
     for(unsigned i=0;i<blocks;){
         unsigned b=file_block(v,f,i),j=i+1;
         while(j<blocks&&file_block(v,f,j)==b+j-i)j++;
@@ -696,6 +880,7 @@ static int plan_file(void *volume,const char *path,uint32_t policy,void **out)
     if(!out)return IFS_FS_INVALID;
     *out=NULL;Volume *v=volume;if(!v||policy)return IFS_FS_INVALID;
     if(v->plan)return IFS_FS_BUSY;
+    if(!linear_geometry(&v->g))return IFS_FS_UNSUPPORTED;
     unsigned u;File *f;int rc=resolve(v,path,&u,&f);if(rc)return rc;
     if(!f)return IFS_FS_INVALID;
     unsigned blocks=(f->size+v->g.block-1)/v->g.block,start=blocks?file_block(v,f,0):0;
@@ -738,7 +923,7 @@ static int execute_plan(void *volume,void *plan,uint64_t *moved)
         set_pointer(v,dir+(slot-1u)*32u,i%v->g.pointers,b);
         unsigned n=p->size-i*v->g.block;if(n>v->g.block)n=v->g.block;
         zero(data,v->g.block);copy(data,p->data+i*v->g.block,n);
-        rc=ifs_fs_host_write_bytes_v2(v->host,v->g.base+(uint64_t)b*v->g.block,data,v->g.block);if(rc)return rc;
+        rc=data_write(v,(uint64_t)b*v->g.block,data,v->g.block);if(rc)return rc;
     }
     if(v->host->flush(v->host->context))return IFS_FS_IO_ERROR;
     rc=publish(v,dir);
@@ -811,6 +996,7 @@ static int set_volume_label(void *volume,const char *label)
 {
     Volume *v=volume;int rc=writable(v);if(rc)return rc;
     if(!label)return IFS_FS_INVALID;
+    if(v->g.os!=CPM3)return IFS_FS_UNSUPPORTED;
     unsigned n=0;while(label[n]){
         if(n>=11||((unsigned char)label[n]!=' '&&!valid_char((unsigned char)label[n])))return IFS_FS_INVALID;
         n++;
