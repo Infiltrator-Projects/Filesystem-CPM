@@ -60,7 +60,7 @@ static void expect(const IfsFsCoreOpsV2*core,IfsFsHostRuntimeV2*h,struct context
  uint32_t variant=99;int rc=core->probe(h,&variant);if(rc!=want)fprintf(stderr,"probe expected %d got %d\n",want,rc);assert(rc==want&&variant==(want==0?1u:0u)&&!c->allocs);
 }
 int main(int argc,char **argv){
- assert(argc==2||argc==4||argc==3||argc==5||argc==6);
+ assert(argc>=2&&argc<=7);
  if(argc==4){int fd=open(argv[3],O_RDONLY);assert(fd>=0&&read(fd,proof,LENGTH)==LENGTH&&!close(fd));}
  else for(unsigned i=0;i<LENGTH;i++)proof[i]=(uint8_t)(i*31u+i/7u);
  void *lib=dlopen(argv[1],RTLD_NOW|RTLD_LOCAL);assert(lib);
@@ -86,6 +86,39 @@ int main(int argc,char **argv){
  }
  if(argc==4){struct stat st;c.fd=open(argv[2],O_RDONLY);assert(c.fd>=0&&!fstat(c.fd,&st)&&st.st_size==SIZE);}
  IfsFsHostRuntimeV2 h={.abi_version=2,.structure_bytes=sizeof(h),.capabilities=IFS_FS_HOST_READ_ONLY,.volume_bytes=SIZE,.maximum_transfer_bytes=4096,.context=&c,.read_at=rd,.allocate=allocate,.release=release};
+ if(argc==7){
+  /* Independent diskdefs and media: both directions are checked by
+   * cpmtools. Format selector zero opens the foreign image unchanged. */
+  char options[2048];FILE *df=fopen(argv[4],"rb");assert(df);
+  size_t optionbytes=fread(options,1,sizeof options,df);assert(optionbytes&&optionbytes<sizeof options&&!fclose(df));
+  unsigned format_selector=(unsigned)strtoul(argv[5],NULL,10);
+  unsigned media_bytes=(unsigned)strtoul(argv[6],NULL,10);
+  assert(media_bytes&&media_bytes%512==0);
+  c.bytes=media_bytes;c.sector=512;
+  h.volume_bytes=media_bytes;h.logical_sector_bytes=h.physical_sector_bytes=512;
+  h.capabilities=IFS_FS_HOST_EXCLUSIVE|IFS_FS_HOST_DURABLE;h.write_at=wr;h.flush=flush;
+  h.options_format_id="cpm";h.options_data=options;h.options_bytes=(uint32_t)optionbytes;
+  c.fd=open(argv[2],O_RDWR|(format_selector?(O_CREAT|O_TRUNC):0),0600);assert(c.fd>=0);
+  if(format_selector)assert(!ftruncate(c.fd,c.bytes)&&vol->format(&h,format_selector,"",0)==0);
+  void *v=NULL;IfsFsVolumeInfoV2 info={.structure_bytes=sizeof info};
+  assert(core->mount(&h,&v,&info)==0&&v);
+  if(!format_selector){
+      FILE *p=fopen(argv[3],"rb");assert(p&&fread(proof,1,LENGTH,p)==LENGTH&&!fclose(p));
+      assert(core->read(v,"/03/PROOF.BIN",0,actual,LENGTH)==0&&!memcmp(actual,proof,LENGTH));
+      assert(core->write(v,"/03/PROOF.BIN",1023,"XYZ",3)==0);
+      memcpy(proof+1023,"XYZ",3);
+  }else{
+      assert(core->create(v,"/03/PROOF.BIN",IFS_FS_ENTRY_FILE)==0);
+      assert(core->write(v,"/03/PROOF.BIN",0,proof,LENGTH)==0);
+  }
+  uint64_t errors=99;assert(vol->check(v,0,&errors)==0&&!errors);
+  assert(core->unmount(v)==0&&!c.allocs);
+  assert(core->mount(&h,&v,&info)==0&&v);
+  assert(core->read(v,"/03/PROOF.BIN",0,actual,LENGTH)==0&&!memcmp(actual,proof,LENGTH));
+  assert(core->unmount(v)==0&&!c.allocs&&!close(c.fd));
+  FILE *expected=fopen(argv[3],"wb");assert(expected&&fwrite(proof,1,LENGTH,expected)==LENGTH&&!fclose(expected));
+  assert(!dlclose(lib));return 0;
+ }
  if(argc==6){
   static const char diskdef[]="diskdef native-skew\nseclen 128\ntracks 80\nsectrk 26\nblocksize 1024\nmaxdir 64\nskew 6\nboottrk 2\noffset 512\nos 2.2\nend\n";
   c.sector=512;h.logical_sector_bytes=h.physical_sector_bytes=512;h.volume_bytes=c.bytes;

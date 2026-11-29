@@ -90,6 +90,37 @@ jobs:
           cpmcp -f native-skew build/skew.img 3:raw.bin build/skew-restored.bin
           cmp build/skew-expected.bin build/skew-restored.bin
           rm diskdefs
+          # Independent native format and foreign-media mutation for each
+          # remaining cpmtools OS convention, including both date schemes.
+          for profile in p2dos zsys isx 2.2 3; do
+            cat > diskdefs <<EOF
+          diskdef exchange
+            seclen 512
+            tracks 40
+            sectrk 9
+            blocksize 1024
+            maxdir 64
+            skew 0
+            boottrk 1
+            os $profile
+          end
+          EOF
+            selector=4
+            case "$profile" in p2dos|3) selector=8;; 2.2) selector=7;; esac
+            build/test_cpm ./build/CPM.so "build/native-$profile.img" "build/expected-$profile.bin" diskdefs "$selector" 184320
+            fsck.cpm -n -f exchange "build/native-$profile.img"
+            cpmcp -f exchange "build/native-$profile.img" 3:proof.bin "build/restored-$profile.bin"
+            cmp "build/expected-$profile.bin" "build/restored-$profile.bin"
+            mkfs.cpm -f exchange -t "build/foreign-$profile.img"
+            truncate -s 184320 "build/foreign-$profile.img"
+            cp build/proof.bin "build/foreign-$profile.bin"
+            cpmcp -f exchange "build/foreign-$profile.img" "build/foreign-$profile.bin" 3:proof.bin
+            build/test_cpm ./build/CPM.so "build/foreign-$profile.img" "build/foreign-$profile.bin" diskdefs 0 184320
+            fsck.cpm -n -f exchange "build/foreign-$profile.img"
+            cpmcp -f exchange "build/foreign-$profile.img" 3:proof.bin "build/mutated-$profile.bin"
+            cmp "build/foreign-$profile.bin" "build/mutated-$profile.bin"
+          done
+          rm diskdefs
       - name: Sanitizer qualification
         run: |
           make clean
