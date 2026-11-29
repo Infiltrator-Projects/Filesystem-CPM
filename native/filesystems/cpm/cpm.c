@@ -474,15 +474,18 @@ static int decode_cached(Volume *v)
          * infer a DateStamper extent from neighbouring file data. */
         if(!v->files[f].size)continue;
         unsigned bytes=date_bytes(&v->g);
-        if(v->slot_owner[0]!=f+1u||v->files[f].size!=bytes)return IFS_FS_CORRUPT;
+        if(v->slot_owner[0]!=f+1u||v->files[f].size!=bytes)
+            return record_error(v,v->files[f].first_slot-1u,"invalid DateStamper extent size or position",v->files[f].size,IFS_FS_CORRUPT);
         for(unsigned i=0;i<(bytes+v->g.block-1u)/v->g.block;i++)
-            if(file_block(v,&v->files[f],i)!=v->g.dir_blocks+i)return IFS_FS_CORRUPT;
+            if(file_block(v,&v->files[f],i)!=v->g.dir_blocks+i)
+                return record_error(v,v->files[f].first_slot-1u,"noncanonical DateStamper allocation",i,IFS_FS_CORRUPT);
         rc=data_read(v,(uint64_t)v->g.dir_blocks*v->g.block,v->ds,bytes);if(rc)return rc;
         const char signature[]="!!!TIME";
         for(unsigned at=0;at<bytes;at+=128u){
             unsigned sum=0;for(unsigned j=0;j<127;j++)sum+=v->ds[at+j];
-            if((uint8_t)sum!=v->ds[at+127])return IFS_FS_CORRUPT;
-            for(unsigned j=0;j<7;j++)if(v->ds[at+j*16+15]!=(uint8_t)signature[j])return IFS_FS_CORRUPT;
+            if((uint8_t)sum!=v->ds[at+127])return record_error(v,0,"DateStamper checksum at byte",at,IFS_FS_CORRUPT);
+            for(unsigned j=0;j<7;j++)if(v->ds[at+j*16+15]!=(uint8_t)signature[j])
+                return record_error(v,0,"DateStamper signature at byte",at+j*16u+15u,IFS_FS_CORRUPT);
         }
         v->ds_owner=f+1u;v->ds_bytes=bytes;
     }
@@ -839,10 +842,10 @@ static void begin_rollback(Volume *v)
     if(v->ds_bytes)copy(v->rollback_ds,v->ds,v->ds_bytes);
     v->rollback_ready=1;v->stale=1;
 }
-/* Publish only changed native sectors. Verify every written span through
- * the host before advancing the durable metadata barrier. The rollback
- * snapshot still covers the entire old directory and DateStamper file. */
-static int write_changed(Volume *v,uint64_t base,const uint8_t *old,const uint8_t *now,unsigned bytes)
+/* Publish only changed native sectors. The same bounded traversal reads
+ * them back after the durable barrier. Unchanged media remains covered
+ * by the exclusive host lease and the independent full CHECK operation. */
+static int transfer_changed(Volume *v,uint64_t base,const uint8_t *old,const uint8_t *now,unsigned bytes,int verify_only)
 {
     uint8_t verify[MAX_BLOCK];
     for(unsigned at=0;at<bytes;){
@@ -855,9 +858,9 @@ static int write_changed(Volume *v,uint64_t base,const uint8_t *old,const uint8_
                 if(more>sizeof verify-n||equal(old+at+n,now+at+n,more))break;
                 n+=more;
             }
-            int rc=data_write(v,base+at,now+at,n);if(rc)return rc;
-            rc=data_read(v,base+at,verify,n);if(rc)return rc;
-            if(!equal(verify,now+at,n))return IFS_FS_CORRUPT;
+            int rc=verify_only?data_read(v,base+at,verify,n):data_write(v,base+at,now+at,n);
+            if(rc)return rc;
+            if(verify_only&&!equal(verify,now+at,n))return IFS_FS_CORRUPT;
         }
         at+=n;
     }
@@ -931,11 +934,14 @@ static int publish_dates(Volume *v,const uint8_t *dir,const uint8_t *override,un
     begin_rollback(v);
     int rc=IFS_FS_OK;
     if(v->ds_owner&&!equal(v->ds,dates,v->ds_bytes)){
-        rc=write_changed(v,(uint64_t)v->g.dir_blocks*v->g.block,v->ds,dates,v->ds_bytes);
+        uint64_t base=(uint64_t)v->g.dir_blocks*v->g.block;
+        rc=transfer_changed(v,base,v->ds,dates,v->ds_bytes,0);
         if(!rc&&v->host->flush(v->host->context))rc=IFS_FS_IO_ERROR;
+        if(!rc)rc=transfer_changed(v,base,v->ds,dates,v->ds_bytes,1);
     }
-    if(!rc)rc=write_changed(v,0,v->dir,dir,dir_bytes(&v->g));
+    if(!rc)rc=transfer_changed(v,0,v->dir,dir,dir_bytes(&v->g),0);
     if(!rc&&v->host->flush(v->host->context))rc=IFS_FS_IO_ERROR;
+    if(!rc)rc=transfer_changed(v,0,v->dir,dir,dir_bytes(&v->g),1);
     if(!rc)rc=refresh_published(v,dir,dates);
     if(!rc){v->stale=0;v->rollback_ready=0;discard_undo(v);v->generation++;}
     return rc;
@@ -1629,7 +1635,22 @@ static int check_volume(void *volume,uint32_t flags,uint64_t *errors)
 {
     Volume *v=volume;if(!v||!errors||flags)return IFS_FS_INVALID;
     *errors=0;Volume *fresh;int rc=load(v->host,&fresh);
-    if(!rc)v->host->release(v->host->context,fresh);
+    if(!rc){
+        /* Never certify the cache alone. Under a live exclusive lease,
+         * validated disk records and the incremental state must agree. */
+        if(!v->stale){
+            const Geometry *a=&v->g,*b=&fresh->g;
+            if(a->slots!=b->slots||a->blocks!=b->blocks||a->block!=b->block||a->base!=b->base||
+               a->medium_end!=b->medium_end||a->sector!=b->sector||a->sectors!=b->sectors||
+               a->factor!=b->factor||a->os!=b->os||a->dir_blocks!=b->dir_blocks||
+               !equal((const uint8_t *)a->skew,(const uint8_t *)b->skew,a->sectors*sizeof(uint16_t))||
+               v->used!=fresh->used||v->count!=fresh->count||v->ds_bytes!=fresh->ds_bytes||
+               !equal(v->dir,fresh->dir,dir_bytes(a))||!equal(v->allocated,fresh->allocated,bitmap_bytes(a))||
+               !equal(v->ds,fresh->ds,v->ds_bytes))
+                rc=record_error(v,0,"mounted state differs from independently checked media",0,IFS_FS_CORRUPT);
+        }
+        v->host->release(v->host->context,fresh);
+    }
     if(rc==IFS_FS_CORRUPT)*errors=1;
     return rc;
 }
