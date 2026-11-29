@@ -273,6 +273,34 @@ int main(int argc,char **argv){
       assert(core->truncate(v,"/00/FULL.BIN",172u*1024u-1)==0);
       assert(vol->query(v,&info)==0&&info.free_bytes==1024);
       assert(core->unmount(v)==0&&!c.allocs);
+      /* An explicitly selected raw region must not alter any surrounding
+       * carrier bytes. Canonical diskdefs permit skew 0 (linear). */
+      static const char region[]="diskdef region\nseclen 512\ntracks 40\nsectrk 9\nblocksize 1024\nmaxdir 64\nskew 0\nboottrk 1\noffset 4096\nos 2.2\nend\n";
+      c.bytes=SIZE720;h.volume_bytes=c.bytes;
+      memset(image,0x6a,sizeof image);
+      h.options_format_id="cpm";h.options_data=region;h.options_bytes=sizeof(region)-1;
+      assert(vol->format(&h,4,"",0)==0);
+      assert(core->mount(&h,&v,&info)==0&&v&&info.total_bytes==SIZE720);
+      assert(core->create(v,"/00/A B.TXT",IFS_FS_ENTRY_FILE)==0);
+      assert(core->create(v,"/00/A B .TXT",IFS_FS_ENTRY_FILE)==IFS_FS_INVALID);
+      assert(core->write(v,"/00/A B.TXT",0,"region",6)==0);
+      assert(core->read(v,"/00/A B.TXT",0,actual,6)==0&&!memcmp(actual,"region",6));
+      uint32_t region_count=0;IfsFsAllocationRangeV2 region_map[2];
+      assert(alloc->map(v,SIZE+4096,region_map,2,&region_count)==0&&region_count==1&&region_map[0].state==IFS_FS_SPACE_RESERVED&&region_map[0].length==SIZE720-SIZE-4096);
+      assert(core->unmount(v)==0&&!c.allocs);
+      for(unsigned j=0;j<4096;j++)assert(image[j]==0x6a);
+      for(unsigned j=SIZE+4096;j<SIZE720;j++)assert(image[j]==0x6a);
+      /* Use a canonical large-directory geometry: 8192 records on a
+       * 720K raw disk with 2KiB blocks, including multiple DS extents. */
+      static const char dslarge[]="diskdef large\nseclen 512\ntracks 160\nsectrk 9\nblocksize 2048\nmaxdir 8192\nskew 0\nboottrk 0\nos 2.2\nend\n";
+      h.options_data=dslarge;h.options_bytes=sizeof(dslarge)-1;
+      assert(vol->format(&h,7,"",0)==0);
+      assert(core->mount(&h,&v,&info)==0&&v);
+      assert(core->stat(v,"/00/!!!TIME&.DAT",&e)==0&&e.size_bytes==131072);
+      assert(core->create(v,"/00/LARGE.TXT",IFS_FS_ENTRY_FILE)==0);
+      assert(core->write(v,"/00/LARGE.TXT",0,"large",5)==0);
+      assert(core->unmount(v)==0&&!c.allocs);
+      c.bytes=SIZE;h.volume_bytes=SIZE;
       /* Raw P2DOS format uses native date slots, not DateStamper. */
       static const char p2def[]="diskdef p2\nseclen 512\ntracks 40\nsectrk 9\nblocksize 1024\nmaxdir 64\nskew 1\nboottrk 1\nos p2dos\nend\n";
       h.options_format_id="cpm";h.options_data=p2def;h.options_bytes=sizeof(p2def)-1;
