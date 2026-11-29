@@ -1,3 +1,5 @@
 # CPM Common V2 migration
 
-Native format, namespace mutation, labels, sparse files, allocation accounting and dense-file relocation are implemented through Common V2. PCW180 and PCW720 format profiles use native Amstrad boot specs. JCE-marked compatible linear geometry is parsed rather than assumed; grouped extents and wide block pointers are supported. Arbitrary unmarked diskdefs, skewed/container geometry, password and timestamp mutation, complete interruption repair and BOOT integration remain outstanding. Exact-revision CI includes independent cpmtools media and provider-created images; no external tool is used as a production filesystem backend.
+Implemented native CP/M 2.2/Plus explicit diskdefs and skew, Amstrad PCW180/720, native write and formatting, wide pointers, grouped extents, sparse records, attributes, Plus timestamps, DateStamper timestamps, password-mode metadata and scoped credential authentication, dense allocation-order relocation, scrub, and mounted-session publication rollback. Independent cpmtools is used only for tests.
+
+Not a full-format completion claim: additional CP/M derivative profiles need independent fixtures; sparse extent mapping/relocation, image-container adapters, options/credential transport in consumer UIs, offline ambiguous-damage repair and physical BOOT qualification remain outstanding.
