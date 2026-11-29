@@ -21,6 +21,7 @@
 typedef struct {
     uint8_t *bytes;
     unsigned size,sector,reads,writes,events,fail,live,peak;
+    unsigned damage_after_flush;
     const char *definition,*secret;
     unsigned logged;
     char diagnostic[128];
@@ -42,7 +43,13 @@ static int write_at(void *ctx,uint64_t off,const void *in,uint32_t n)
     if(++m->events==m->fail)return -1;
     ++m->writes;memcpy(m->bytes+off,in,n);return 0;
 }
-static int flush(void *ctx){Medium *m=ctx;return ++m->events==m->fail?-1:0;}
+static int flush(void *ctx)
+{
+    Medium *m=ctx;
+    if(++m->events==m->fail)return -1;
+    if(m->events==m->damage_after_flush)m->bytes[4608+15]^=1;
+    return 0;
+}
 static void *allocate(void *ctx,size_t n)
 {
     Medium *m=ctx;void *p=malloc(n);if(p){++m->live;if(n>m->peak)m->peak=(unsigned)n;}return p;
@@ -374,6 +381,30 @@ static void directory_intelligence(void)
     printf("PASS: 8191 indexed filenames, directory exhaustion/reuse and rename; stable-extent overwrite %u reads / %u writes\n",reads,writes);
 }
 
+
+/* A host that falsely reports a successful write/flush must not advance
+ * the verified mounted index. Corrupt the newly published directory after
+ * its barrier, then require the original payload and directory on repair. */
+static void publication_verification(void)
+{
+    Medium m=media(SMALL,512,NULL);IfsFsHostRuntimeV2 h=runtime(&m,0);
+    OK(vol->format(&h,1,NULL,0));void *v=mount(&h);
+    uint8_t old[1024],next[1024];pattern(old,sizeof old,531);pattern(next,sizeof next,932);
+    OK(core->create(v,"/00/VERIFY.BIN",1));OK(core->write(v,"/00/VERIFY.BIN",0,old,sizeof old));
+    OK(core->unmount(v));uint8_t saved[2048];memcpy(saved,m.bytes+4608,sizeof saved);
+    v=mount(&h);m.events=0;
+    /* data write, data flush, directory write, directory flush */
+    m.damage_after_flush=4;
+    assert(core->write(v,"/00/VERIFY.BIN",0,next,sizeof next)!=IFS_FS_OK);
+    assert(m.events==4);m.damage_after_flush=0;
+    char name[32];IfsFsEntryV2 e={.structure_bytes=sizeof e,.name=name,.name_capacity=sizeof name};
+    assert(core->stat(v,"/00/VERIFY.BIN",&e)==IFS_FS_BUSY);
+    uint64_t repaired=0;OK(vol->repair(v,0,&repaired));assert(repaired==1);
+    assert(!memcmp(saved,m.bytes+4608,sizeof saved));payload(v,"/00/VERIFY.BIN",old,sizeof old);
+    raw_oracle(&m,v);integrity(v);close_media(&m,v);
+    puts("PASS: post-barrier metadata damage detected, stale mount blocked, exact rollback verified");
+}
+
 static char *slurp(const char *p,unsigned *n)
 {
     FILE *f=fopen(p,"rb");assert(f&&!fseek(f,0,SEEK_END));long bytes=ftell(f);assert(bytes>=0&&bytes<100000000);rewind(f);
@@ -420,7 +451,7 @@ int main(int argc,char **argv)
         assert(hosted);for(unsigned i=0;i<4;i++)model_run(50000,0x8392ab17u+i*7919u,i%2?4096:512);
         puts("PASS: 200000 independent model operations");
     }else if(argc==3&&!strcmp(argv[2],"--intelligence")){
-        assert(hosted);locality_and_diagnostics();directory_intelligence();
+        assert(hosted);locality_and_diagnostics();directory_intelligence();publication_verification();
     }else if(argc==3&&!strcmp(argv[2],"--metrics")){
         assert(hosted);geometry_resources();
     }else if(argc==3&&!strcmp(argv[2],"--concurrent")){
@@ -429,7 +460,7 @@ int main(int argc,char **argv)
         for(unsigned i=0;i<8;i++)assert(!pthread_join(threads[i],NULL));
         puts("PASS: eight concurrent independent mounts, 16000 operations");
     }else{
-        assert(argc==2);reader();if(hosted){model_run(1000,1234567,512);model_run(1000,0x221193u,4096);dates_and_credentials();sparse_and_capacity();faults();full_disk();geometry_resources();locality_and_diagnostics();directory_intelligence();}
+        assert(argc==2);reader();if(hosted){model_run(1000,1234567,512);model_run(1000,0x221193u,4096);dates_and_credentials();sparse_and_capacity();faults();full_disk();geometry_resources();locality_and_diagnostics();directory_intelligence();publication_verification();}
         puts("PASS: independent native CP/M qualification");
     }
     assert(!dlclose(lib));return 0;
