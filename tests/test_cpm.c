@@ -62,6 +62,8 @@ int main(int argc,char **argv){
  const IfsFsVolumeOpsV2*vol=(const void*)ifs_fs_group_v2(a,IFS_FS_GROUP_VOLUME);
  const IfsFsAllocationOpsV2*alloc=(const void*)ifs_fs_group_v2(a,IFS_FS_GROUP_ALLOCATION);
  assert(vol&&vol->check&&alloc&&alloc->map);
+ const IfsFsMetadataOpsV2 *meta=(const void*)ifs_fs_group_v2(a,IFS_FS_GROUP_METADATA);
+ assert(meta&&meta->get);
  const IfsFsDefragOpsV2*defrag=(const void*)ifs_fs_group_v2(a,IFS_FS_GROUP_DEFRAG);
  assert(defrag&&defrag->map);
  int hosted=(a->runtime_profiles&IFS_FS_PROFILE_HOSTED)!=0;
@@ -181,6 +183,31 @@ int main(int argc,char **argv){
       assert(core->remove(v,"/03/MOVED.BIN")==0);
       assert(core->stat(v,"/03/MOVED.BIN",&e)==IFS_FS_NOT_FOUND);
       assert(vol->query(v,&info)==0&&info.free_bytes==173u*1024u);
+      assert(core->unmount(v)==0&&!c.allocs);
+      /* Native date records, not a synthetic metadata sidecar. */
+      assert(vol->format(&h,1,"",0)==0);
+      for(unsigned slot=3;slot<64;slot+=4){memset(image+BASE+slot*32,0,32);image[BASE+slot*32]=0x21;}
+      assert(core->mount(&h,&v,&info)==0&&v);
+      assert(core->create(v,"/00/DATE.BIN",IFS_FS_ENTRY_FILE)==0);
+      assert(core->write(v,"/00/DATE.BIN",0,proof,LENGTH)==0);
+      IfsFsMetadataV2 m={.structure_bytes=sizeof(m),.mask=IFS_FS_META_SET_TIMES,
+          .created_ns=INT64_C(1700000040000000000),.modified_ns=INT64_C(1700000100000000000)};
+      assert(meta->set(v,"/00/DATE.BIN",&m)==0);
+      assert(meta->get(v,"/00/DATE.BIN",&m)==0&&m.created_ns==INT64_C(1700000040000000000)&&m.modified_ns==INT64_C(1700000100000000000));
+      assert(core->write(v,"/00/DATE.BIN",50000,"x",1)==0);
+      assert(core->rename(v,"/00/DATE.BIN","/03/DATE.BIN")==0);
+      assert(meta->get(v,"/03/DATE.BIN",&m)==0&&m.created_ns==INT64_C(1700000040000000000));
+      m.mask=IFS_FS_META_SET_MODE;m.mode=0100444;m.attributes=512u|1024u|1u;
+      assert(meta->set(v,"/03/DATE.BIN",&m)==0);
+      assert(core->stat(v,"/03/DATE.BIN",&e)==0&&e.attributes==(256u|512u|1024u|1u));
+      assert(core->write(v,"/03/DATE.BIN",0,"x",1)==IFS_FS_ACCESS);
+      assert(core->remove(v,"/03/DATE.BIN")==IFS_FS_ACCESS);
+      assert(core->unmount(v)==0&&!c.allocs);
+      assert(core->mount(&h,&v,&info)==0&&v);
+      assert(meta->get(v,"/03/DATE.BIN",&m)==0&&m.mode==0100444&&m.created_ns==INT64_C(1700000040000000000));
+      m.mask=IFS_FS_META_SET_MODE;m.mode=0100666;m.attributes=0;
+      assert(meta->set(v,"/03/DATE.BIN",&m)==0);
+      assert(core->remove(v,"/03/DATE.BIN")==0);
       assert(core->unmount(v)==0&&!c.allocs);
       h.capabilities=IFS_FS_HOST_READ_ONLY;h.write_at=NULL;h.flush=NULL;
     }
