@@ -21,6 +21,7 @@ enum {CPM22,CPM3,P2DOS,ISX,ZSYS};
 
 typedef struct {
     uint8_t user;
+    uint16_t password_slot;
     uint32_t size;
     char name[13];
 } File;
@@ -296,22 +297,16 @@ static int decode(Volume *v)
         if(d[0]==0x20u){
             if(v->label_slot)return IFS_FS_CORRUPT;
             v->label_slot=slot+1u;
-            /* Password-protected labels cannot be mutated safely. */
-            if(d[12]&0x80u)v->special=1;
             continue;
         }
         if(d[0]==0x21u){
             if(slot%4u!=3u)return IFS_FS_CORRUPT;
-            /* Password protection is stored per preceding entry. The
-             * ABI has no credential callback, so reject protected data
-             * instead of bypassing native access controls. */
-            for(unsigned j=0;j<3;j++)if((d[9u+10u*j]&0xe0u)&&v->dir[(slot-3u+j)*32u]<16u)
-                return IFS_FS_UNSUPPORTED;
             v->dated=1;continue;
         }
-        /* Password records and high user IDs have different semantics;
-         * refusing the volume avoids exposing password-protected files. */
-        if(d[0]>31u||(d[0]>15u&&v->g.os==CPM3))return IFS_FS_UNSUPPORTED;
+        /* CP/M 3 uses 16..31 for password records; older explicit
+         * diskdefs use these values for real high-user files instead. */
+        if(d[0]>31u)return IFS_FS_UNSUPPORTED;
+        if(d[0]>=16u&&v->g.os==CPM3)continue;
         if((d[12]&0xe0u)||(d[14]&0xc0u)||d[15]>128u||d[13]>127u||
            (!d[15]&&d[13]))return IFS_FS_CORRUPT;
         if(record_extent(d)>=v->g.max_extents)return IFS_FS_CORRUPT;
@@ -338,6 +333,16 @@ static int decode(Volume *v)
         }
         uint32_t end=ext*v->g.extent+bytes;
         if(end>file->size)file->size=end;
+    }
+    if(v->g.os==CPM3)for(unsigned slot=0;slot<v->g.slots;slot++){
+        const uint8_t *d=v->dir+slot*32u;
+        if(d[0]<16u||d[0]>31u)continue;
+        if(d[12]&31u)return IFS_FS_CORRUPT;
+        char name[13];rc=native_name(d,name);if(rc)return rc;
+        File *file=NULL;
+        for(unsigned i=0;i<v->count;i++)if(v->files[i].user==d[0]-16u&&same(v->files[i].name,name)){file=&v->files[i];break;}
+        if(!file||file->password_slot)return IFS_FS_CORRUPT;
+        file->password_slot=(uint16_t)(slot+1u);
     }
     /* Missing physical extents and allocation pointers represent zero
      * records in CP/M random-record files, not allocated disk blocks. */
@@ -408,6 +413,47 @@ static int resolve(Volume *v,const char *path,unsigned *user,File **file)
         if(v->files[i].user==*user&&same(v->files[i].name,name)){*file=&v->files[i];return IFS_FS_OK;}
     return IFS_FS_NOT_FOUND;
 }
+/* Passwords are an original CP/M Plus protection mechanism, not
+ * modern cryptography. Ask the authenticated host for a credential
+ * only on an operation requiring it. Never expose decoded secrets. */
+static void wipe(void *p,size_t n)
+{volatile uint8_t *b=p;while(n--)*b++=0;}
+static void canonical_path(File *f,char out[17])
+{
+    out[0]='/';out[1]=(char)('0'+f->user/10u);out[2]=(char)('0'+f->user%10u);out[3]='/';
+    unsigned n=0;do{out[4+n]=f->name[n];}while(f->name[n++]);
+}
+static unsigned password_mode(Volume *v,File *f)
+{
+    if(f)return f->password_slot?v->dir[(f->password_slot-1u)*32u+12]&0xe0u:0;
+    return v->label_slot?v->dir[(v->label_slot-1u)*32u+12]&0x80u:0;
+}
+static int request_password(Volume *v,const char *scope,unsigned purpose,uint8_t password[8])
+{
+    uint8_t secret[8];uint32_t n=0;
+    int rc=ifs_fs_host_credential_v2(v->host,"cpm",scope,purpose,secret,sizeof(secret),&n);
+    if(!rc)for(unsigned i=0;i<8;i++){
+        unsigned ch=i<n?secret[i]:' ';
+        if(ch<32u||ch>126u){rc=IFS_FS_INVALID;break;}
+        password[i]=(uint8_t)upper((char)ch);
+    }
+    wipe(secret,sizeof(secret));
+    if(rc)wipe(password,8);
+    return rc;
+}
+static int authorize(Volume *v,File *f,unsigned operation)
+{
+    unsigned mode=password_mode(v,f);
+    if(!(mode&operation))return IFS_FS_OK;
+    char scope[17]="/";if(f)canonical_path(f,scope);
+    uint8_t supplied[8];int rc=request_password(v,scope,IFS_FS_CREDENTIAL_AUTH,supplied);
+    if(rc)return rc;
+    unsigned slot=f?f->password_slot:v->label_slot;
+    const uint8_t *d=v->dir+(slot-1u)*32u;unsigned different=0;
+    for(unsigned i=0;i<8;i++)different|=supplied[i]^(d[23u-i]^d[13]);
+    wipe(supplied,8);
+    return different?IFS_FS_ACCESS:IFS_FS_OK;
+}
 /* Native CP/M Plus date entries cover three preceding directory
  * records. The first four bytes encode creation or access, the next
  * four modification; the final two are password/reserved data.
@@ -436,6 +482,10 @@ static uint32_t attributes(Volume *v,File *f)
         for(unsigned j=0;j<4;j++)if(d[1+j]&128u)bits|=1u<<j;
         for(unsigned j=0;j<3;j++)if(d[9+j]&128u)bits|=1u<<(8+j);
     }
+    unsigned pw=password_mode(v,f);
+    if(pw&0x20u)bits|=2048u;
+    if(pw&0x40u)bits|=4096u;
+    if(pw&0x80u)bits|=8192u;
     return bits;
 }
 static int get_metadata(void *volume,const char *path,IfsFsMetadataV2 *m)
@@ -496,6 +546,7 @@ static int read_path(void *volume,const char *path,uint64_t offset,void *destina
 {
     Volume *v=volume;unsigned user;File *f;int rc=resolve(v,path,&user,&f);if(rc)return rc;
     if(!f||(!destination&&length)||offset>f->size||length>f->size-offset)return IFS_FS_INVALID;
+    rc=authorize(v,f,0x80u);if(rc)return rc;
     uint8_t *out=destination;
     while(length){
         unsigned skip=(unsigned)(offset%v->g.block);
@@ -624,6 +675,7 @@ static int set_metadata(void *volume,const char *path,const IfsFsMetadataV2 *m)
     if(!m||m->structure_bytes<sizeof(*m)||!m->mask||
        (m->mask&~(IFS_FS_META_SET_MODE|IFS_FS_META_SET_TIMES)))return IFS_FS_INVALID;
     unsigned u;File *f;rc=resolve(v,path,&u,&f);if(rc)return rc;if(!f)return IFS_FS_UNSUPPORTED;
+    rc=authorize(v,f,0x40u);if(rc)return rc;
     if((m->mask&IFS_FS_META_SET_MODE)&&((m->mode&0170000u)!=0100000u||m->owner||m->group))return IFS_FS_UNSUPPORTED;
     if(m->mask&IFS_FS_META_SET_TIMES){
         if(!v->dated||m->changed_ns)return IFS_FS_UNSUPPORTED;
@@ -668,8 +720,10 @@ static int remove_file(void *volume,const char *path)
     unsigned u;File *f;rc=resolve(v,path,&u,&f);if(rc)return rc;
     if(!f)return IFS_FS_UNSUPPORTED;
     if(protected_file(v,f))return IFS_FS_ACCESS;
+    rc=authorize(v,f,0x20u);if(rc)return rc;
     uint8_t dir[sizeof(v->dir)];copy(dir,v->dir,sizeof(dir));
     for(unsigned i=0;i<v->g.slots;i++)if(v->slot_owner[i]==(unsigned)(f-v->files)+1u){dir[i*32u]=0xe5;clear_stamp(v,dir,i);}
+    if(f->password_slot){unsigned slot=f->password_slot-1u;zero(dir+slot*32u,32);dir[slot*32u]=0xe5;clear_stamp(v,dir,slot);}
     return publish(v,dir);
 }
 static int rename_file(void *volume,const char *old,const char *newpath)
@@ -679,6 +733,7 @@ static int rename_file(void *volume,const char *old,const char *newpath)
     rc=encode_path(v,newpath,&target,name);if(rc)return rc;
     rc=resolve(v,old,&u,&f);if(rc)return rc;if(!f)return IFS_FS_UNSUPPORTED;
     if(protected_file(v,f))return IFS_FS_ACCESS;
+    rc=authorize(v,f,0x60u);if(rc)return rc;
     rc=resolve(v,newpath,&target,&other);
     if(!rc)return other==f?IFS_FS_OK:IFS_FS_EXISTS;
     if(rc!=IFS_FS_NOT_FOUND)return rc;
@@ -687,6 +742,7 @@ static int rename_file(void *volume,const char *old,const char *newpath)
         uint8_t *d=dir+i*32u;d[0]=(uint8_t)target;
         for(unsigned j=0;j<11;j++)d[j+1]=(d[j+1]&128u)|name[j];
     }
+    if(f->password_slot){uint8_t *d=dir+(f->password_slot-1u)*32u;d[0]=(uint8_t)(target+16u);copy(d+1,name,11);}
     return publish(v,dir);
 }
 /* Build a new directory using native EX/S2/RC/LRC records. Preserve
@@ -711,6 +767,7 @@ static int change(Volume *v,const char *path,uint64_t offset,const void *src,uin
     unsigned user;File *f;rc=resolve(v,path,&user,&f);if(rc)return rc;
     if(!f)return IFS_FS_INVALID;
     if(protected_file(v,f))return IFS_FS_ACCESS;
+    rc=authorize(v,f,0x40u);if(rc)return rc;
     uint64_t maximum=(uint64_t)v->g.max_extents*LOGICAL_EXTENT;
     if((bytes&&!src)||offset>maximum||bytes>maximum-offset)return IFS_FS_INVALID;
     uint32_t old=f->size,end=(uint32_t)offset+bytes,size=trunc?(uint32_t)offset:(end>old?end:old);
@@ -761,6 +818,7 @@ static int change(Volume *v,const char *path,uint64_t offset,const void *src,uin
         unsigned previous=slot_for(v,f,e);
         const uint8_t *p=previous?stamp(v,previous-1u):NULL;
         rc=update_stamp(v,dir,slot,p?p:old_stamp,0);if(rc)goto done;
+        uint8_t *date=mutable_stamp(v,dir,slot);if(date)date[8]=(uint8_t)password_mode(v,f);
         for(unsigned i=first;i<stop;i++)set_pointer(v,d,i-first,next[i]);
     }
     /* Every destination is reserved before any data write. */
@@ -916,6 +974,7 @@ static int execute_plan(void *volume,void *plan,uint64_t *moved)
     unsigned u;File *f;rc=resolve(v,p->path,&u,&f);if(rc)return rc;
     if(!f||f->size!=p->size)return IFS_FS_CORRUPT;
     if(protected_file(v,f))return IFS_FS_ACCESS;
+    rc=authorize(v,f,0xc0u);if(rc)return rc;
     uint8_t dir[sizeof(v->dir)],data[MAX_BLOCK];copy(dir,v->dir,sizeof(dir));
     for(unsigned i=0;i<p->blocks;i++){
         unsigned b=p->start+i;if(b>=v->g.blocks||v->allocated[b])return IFS_FS_BUSY;
@@ -997,6 +1056,7 @@ static int set_volume_label(void *volume,const char *label)
     Volume *v=volume;int rc=writable(v);if(rc)return rc;
     if(!label)return IFS_FS_INVALID;
     if(v->g.os!=CPM3)return IFS_FS_UNSUPPORTED;
+    rc=authorize(v,NULL,0x80u);if(rc)return rc;
     unsigned n=0;while(label[n]){
         if(n>=11||((unsigned char)label[n]!=' '&&!valid_char((unsigned char)label[n])))return IFS_FS_INVALID;
         n++;
@@ -1013,6 +1073,69 @@ static int set_volume_label(void *volume,const char *label)
     return publish(v,dir);
 }
 #endif
+/* Common's named-metadata operations carry this native protection
+ * property. Its value is one mode byte, not the password. Setting a
+ * nonzero mode asks the host for a new secret; removing/changing a
+ * protected record first authenticates the existing secret. */
+static int get_password_property(void *volume,const char *path,const char *key,
+                                 void *data,uint32_t capacity,uint32_t *bytes)
+{
+    if(!bytes)return IFS_FS_INVALID;
+    *bytes=0;Volume *v=volume;
+    if(!v||!key||!same(key,"cpm.password"))return IFS_FS_NOT_FOUND;
+    if(v->g.os!=CPM3)return IFS_FS_UNSUPPORTED;
+    unsigned u;File *f;int rc=resolve(v,path,&u,&f);if(rc)return rc;
+    if(!f&&u!=32)return IFS_FS_UNSUPPORTED;
+    if(!data||capacity<1)return IFS_FS_NO_SPACE;
+    *(uint8_t*)data=(uint8_t)password_mode(v,f);*bytes=1;return IFS_FS_OK;
+}
+#ifndef IFS_FREESTANDING
+static int set_password_property(void *volume,const char *path,const char *key,
+                                 const void *data,uint32_t bytes,uint32_t flags)
+{
+    Volume *v=volume;int rc=writable(v);if(rc)return rc;
+    if(!key||!same(key,"cpm.password"))return IFS_FS_NOT_FOUND;
+    if(v->g.os!=CPM3)return IFS_FS_UNSUPPORTED;
+    if(!data||bytes!=1||flags)return IFS_FS_INVALID;
+    unsigned mode=*(const uint8_t*)data,u;File *f;
+    rc=resolve(v,path,&u,&f);if(rc)return rc;
+    if(!f&&u!=32)return IFS_FS_UNSUPPORTED;
+    if(mode&~(f?0xe0u:0x80u))return IFS_FS_INVALID;
+    rc=authorize(v,f,0xe0u);if(rc)return rc;
+    unsigned slot=f?f->password_slot:v->label_slot;
+    if(!mode&&!slot)return IFS_FS_OK;
+    uint8_t dir[sizeof(v->dir)];copy(dir,v->dir,sizeof(dir));
+    if(!slot){
+        for(unsigned i=0;i<v->g.slots;i++)if(dir[i*32u]==0xe5){slot=i+1u;break;}
+        if(!slot)return IFS_FS_NO_SPACE;
+        uint8_t *d=dir+(slot-1u)*32u;zero(d,32);clear_stamp(v,dir,slot-1u);
+        if(f){
+            d[0]=(uint8_t)(f->user+16u);
+            unsigned owner=(unsigned)(f-v->files)+1u;
+            for(unsigned i=0;i<v->g.slots;i++)if(v->slot_owner[i]==owner){
+                for(unsigned j=0;j<11;j++)d[1+j]=v->dir[i*32u+1u+j]&127u;
+                break;
+            }
+        }else{d[0]=0x20;d[12]=16u;for(unsigned i=0;i<11;i++)d[1+i]=' ';}
+    }
+    uint8_t *d=dir+(slot-1u)*32u;
+    if(mode){
+        char scope[17]="/";if(f)canonical_path(f,scope);
+        uint8_t password[8];rc=request_password(v,scope,IFS_FS_CREDENTIAL_NEW,password);
+        if(rc)return rc;
+        unsigned sum=0;for(unsigned i=0;i<8;i++)sum+=password[i];
+        d[13]=(uint8_t)sum;
+        for(unsigned i=0;i<8;i++)d[23u-i]=password[i]^d[13];
+        wipe(password,8);
+        d[12]=(uint8_t)((d[12]&31u)|mode);
+    }else if(f){zero(d,32);d[0]=0xe5;clear_stamp(v,dir,slot-1u);}
+    else{d[12]&=127u;d[13]=0;zero(d+16,8);}
+    if(f)for(unsigned i=0;i<v->g.slots;i++)if(v->slot_owner[i]==(unsigned)(f-v->files)+1u){
+        uint8_t *p=mutable_stamp(v,dir,i);if(p)p[8]=(uint8_t)mode;
+    }
+    return publish(v,dir);
+}
+#endif
 static int check_volume(void *volume,uint32_t flags,uint64_t *errors)
 {
     Volume *v=volume;if(!v||!errors||flags)return IFS_FS_INVALID;
@@ -1022,13 +1145,13 @@ static int check_volume(void *volume,uint32_t flags,uint64_t *errors)
     return rc;
 }
 static const IfsFsMetadataOpsV2 metadata_ops={
- .header={2,sizeof(IfsFsMetadataOpsV2),IFS_FS_GROUP_METADATA,0,IFS_FS_META_GET_MODE|IFS_FS_META_GET_TIMES
+ .header={2,sizeof(IfsFsMetadataOpsV2),IFS_FS_GROUP_METADATA,0,IFS_FS_META_GET_MODE|IFS_FS_META_GET_TIMES|IFS_FS_META_GET_XATTR
 #ifndef IFS_FREESTANDING
- |IFS_FS_META_SET_MODE|IFS_FS_META_SET_TIMES
+ |IFS_FS_META_SET_MODE|IFS_FS_META_SET_TIMES|IFS_FS_META_SET_XATTR
 #endif
- },.get=get_metadata
+ },.get=get_metadata,.get_xattr=get_password_property
 #ifndef IFS_FREESTANDING
- ,.set=set_metadata
+ ,.set=set_metadata,.set_xattr=set_password_property
 #endif
 };
 static const IfsFsAllocationOpsV2 allocation_ops={
