@@ -115,7 +115,11 @@ jobs:
             truncate -s 184320 "build/foreign-$profile.img"
             cp build/proof.bin "build/foreign-$profile.bin"
             cpmcp -f exchange "build/foreign-$profile.img" "build/foreign-$profile.bin" 3:proof.bin
-            build/test_cpm ./build/CPM.so "build/foreign-$profile.img" "build/foreign-$profile.bin" diskdefs 0 184320
+            build/test_cpm ./build/CPM.so "build/foreign-$profile.img" "build/foreign-$profile.bin" diskdefs 0 184320 || {
+              echo "Foreign profile $profile directory and first data blocks:"
+              od -Ax -tx1z -j 4608 -N 4096 "build/foreign-$profile.img"
+              exit 1
+            }
             fsck.cpm -n -f exchange "build/foreign-$profile.img"
             cpmcp -f exchange "build/foreign-$profile.img" 3:proof.bin "build/mutated-$profile.bin"
             cmp "build/foreign-$profile.bin" "build/mutated-$profile.bin"
