@@ -14,12 +14,12 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: Infiltrator-Projects/Libraries
-          ref: fe342973002e37280f5dc9f915d4a03a0a5ad634
+          ref: b3d162e023c66893115e55f36827dea578cb3a7a
           path: Libraries
           persist-credentials: false
       - name: Native Common V2 hosted and import-free tests
         run: |
-          test "$(git hash-object Libraries/include/infiltratr/filesystem_module_v2.h)" = a0ffec018037e2b86874b0b6dd8209dc8851e749
+          test "$(git hash-object Libraries/include/infiltratr/filesystem_module_v2.h)" = 8e2560de76903a5b568fb88151054fa44c892f8e
           make check
       - name: Independent cpmtools payload oracle (not a runtime backend)
         run: |
@@ -106,7 +106,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: Infiltrator-Projects/Libraries
-          ref: fe342973002e37280f5dc9f915d4a03a0a5ad634
+          ref: b3d162e023c66893115e55f36827dea578cb3a7a
           path: Libraries
           persist-credentials: false
       - name: Build, test and publish the exact native provider

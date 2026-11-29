@@ -239,6 +239,12 @@ int main(int argc,char **argv){
       assert(defrag->plan(v,"/00/SPARSE.BIN",0,&sparse_plan)==0&&sparse_plan);
       assert(defrag->execute(v,sparse_plan,&sparse_moved)==0&&sparse_moved==1025);
       assert(defrag->verify(v,sparse_plan)==0);defrag->release_plan(v,sparse_plan);
+      IfsFsExtentV2 sparse_ext[3];uint32_t sparse_count;
+      assert(defrag->map(v,"/00/SPARSE.BIN",0,sparse_ext,3,&sparse_count)==0&&sparse_count==3);
+      assert(sparse_ext[0].logical_offset==0&&sparse_ext[0].length==1024&&!sparse_ext[0].flags);
+      assert(sparse_ext[1].logical_offset==1024&&sparse_ext[1].length==3072&&sparse_ext[1].flags==IFS_FS_EXTENT_HOLE&&!sparse_ext[1].physical_offset);
+      assert(sparse_ext[2].logical_offset==4096&&sparse_ext[2].length==1&&!sparse_ext[2].flags&&sparse_ext[2].physical_offset==sparse_ext[0].physical_offset+1024);
+      assert(defrag->map(v,"/00/SPARSE.BIN",3,sparse_ext,3,&sparse_count)==IFS_FS_END&&!sparse_count);
       assert(vol->query(v,&info)==0&&info.free_bytes==sparse_free);
       assert(core->read(v,"/00/SPARSE.BIN",0,actual,4097)==0&&actual[0]=='A'&&actual[4096]=='B');
       for(unsigned j=1;j<4096;j++)assert(actual[j]==0);

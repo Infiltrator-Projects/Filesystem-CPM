@@ -1050,27 +1050,27 @@ static int map_file(void *volume,const char *path,uint64_t first,IfsFsExtentV2 *
     if(!f)return IFS_FS_INVALID;
     if(v->ds_owner==(unsigned)(f-v->files)+1u)return IFS_FS_ACCESS;
     rc=authorize(v,f,0x80u);if(rc)return rc;
-    unsigned blocks=(f->size+v->g.block-1)/v->g.block;
-    for(unsigned i=0;i<blocks;i++)if(!file_block(v,f,i))return IFS_FS_UNSUPPORTED;
-    uint64_t index=0;
-    if(!linear_geometry(&v->g)){
-        for(uint64_t at=0;at<f->size;){
-            unsigned b=file_block(v,f,(unsigned)(at/v->g.block));
-            uint64_t physical=data_offset(&v->g,(uint64_t)b*v->g.block+at%v->g.block);
-            uint64_t n=v->g.sector-at%v->g.sector;if(n>f->size-at)n=f->size-at;
-            if(index++>=first&&*written<cap)out[(*written)++]=(IfsFsExtentV2){at,physical,n,0,0};
-            at+=n;
+    /* Emit complete logical coverage, with explicit holes instead of
+     * fabricated physical ranges. Merge only consecutive native blocks
+     * or consecutive hole ranges. Skewed media exposes physical sectors. */
+    uint64_t index=0,at=0;int linear=linear_geometry(&v->g);
+    while(at<f->size&&*written<cap){
+        unsigned b=file_block(v,f,(unsigned)(at/v->g.block));
+        uint64_t n=v->g.block-at%v->g.block,physical=0;
+        uint32_t flags=b?0:IFS_FS_EXTENT_HOLE;
+        if(b){
+            physical=data_offset(&v->g,(uint64_t)b*v->g.block+at%v->g.block);
+            if(!linear)n=v->g.sector-at%v->g.sector;
         }
-        return *written?IFS_FS_OK:IFS_FS_END;
-    }
-    for(unsigned i=0;i<blocks;){
-        unsigned b=file_block(v,f,i),j=i+1;
-        while(j<blocks&&file_block(v,f,j)==b+j-i)j++;
-        if(index++>=first&&*written<cap){
-            uint64_t end=(uint64_t)j*v->g.block;if(end>f->size)end=f->size;
-            out[(*written)++]=(IfsFsExtentV2){(uint64_t)i*v->g.block,v->g.base+(uint64_t)b*v->g.block,end-(uint64_t)i*v->g.block,0,0};
+        if(n>f->size-at)n=f->size-at;
+        if(!b||linear)while(at+n<f->size){
+            unsigned next=file_block(v,f,(unsigned)((at+n)/v->g.block));
+            if(b?(!next||next!=b+n/v->g.block):next!=0)break;
+            uint64_t more=v->g.block;if(more>f->size-at-n)more=f->size-at-n;
+            n+=more;
         }
-        i=j;
+        if(index++>=first)out[(*written)++]=(IfsFsExtentV2){at,physical,n,flags,0};
+        at+=n;
     }
     return *written?IFS_FS_OK:IFS_FS_END;
 }
