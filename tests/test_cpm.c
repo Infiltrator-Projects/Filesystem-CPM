@@ -251,6 +251,39 @@ int main(int argc,char **argv){
       for(unsigned j=1;j<4096;j++)assert(actual[j]==0);
       assert(core->remove(v,"/00/SPARSE.BIN")==0&&core->remove(v,"/00/FILL.BIN")==0);
       assert(core->unmount(v)==0&&!c.allocs);
+      /* A genuinely full native disk must still support overwrites and
+       * shrinking. Failure must preserve the old data for explicit repair. */
+      assert(vol->format(&h,1,"",0)==0);
+      assert(core->mount(&h,&v,&info)==0&&v);
+      assert(core->create(v,"/00/FULL.BIN",IFS_FS_ENTRY_FILE)==0);
+      for(unsigned j=0;j<173u*1024u;j++)large[j]=(uint8_t)(j*13u+7);
+      assert(core->write(v,"/00/FULL.BIN",0,large,173u*1024u)==0);
+      assert(vol->query(v,&info)==0&&!info.free_bytes);
+      assert(core->write(v,"/00/FULL.BIN",1023,"ABC",3)==0);
+      memcpy(large+1023,"ABC",3);
+      assert(core->read(v,"/00/FULL.BIN",0,large_read,173u*1024u)==0&&!memcmp(large,large_read,173u*1024u));
+      fail_write_after=1;
+      assert(core->write(v,"/00/FULL.BIN",1023,"XYZ",3)==IFS_FS_IO_ERROR);
+      fail_write_after=-1;
+      assert(core->unmount(v)==IFS_FS_BUSY);
+      uint64_t full_repaired=0;
+      assert(vol->repair(v,0,&full_repaired)==0&&full_repaired==1);
+      assert(core->read(v,"/00/FULL.BIN",0,large_read,173u*1024u)==0&&!memcmp(large,large_read,173u*1024u));
+      assert(core->write(v,"/00/FULL.BIN",173u*1024u,"X",1)==IFS_FS_NO_SPACE);
+      assert(core->truncate(v,"/00/FULL.BIN",172u*1024u-1)==0);
+      assert(vol->query(v,&info)==0&&info.free_bytes==1024);
+      assert(core->unmount(v)==0&&!c.allocs);
+      /* Raw P2DOS format uses native date slots, not DateStamper. */
+      static const char p2def[]="diskdef p2\nseclen 512\ntracks 40\nsectrk 9\nblocksize 1024\nmaxdir 64\nskew 1\nboottrk 1\nos p2dos\nend\n";
+      h.options_format_id="cpm";h.options_data=p2def;h.options_bytes=sizeof(p2def)-1;
+      assert(vol->format(&h,8,"",0)==0);
+      assert(core->mount(&h,&v,&info)==0&&v);
+      assert(core->create(v,"/00/P2.BIN",IFS_FS_ENTRY_FILE)==0);
+      IfsFsMetadataV2 p2meta={.structure_bytes=sizeof(p2meta),.mask=IFS_FS_META_SET_TIMES,.created_ns=INT64_C(1700000040000000000),.modified_ns=INT64_C(1700000100000000000)};
+      assert(meta->set(v,"/00/P2.BIN",&p2meta)==0);
+      assert(meta->get(v,"/00/P2.BIN",&p2meta)==0&&p2meta.created_ns==INT64_C(1700000040000000000));
+      assert(core->unmount(v)==0&&!c.allocs);
+      h.options_format_id=NULL;h.options_data=NULL;h.options_bytes=0;
       /* Native date records, not a synthetic metadata sidecar. */
       assert(vol->format(&h,5,"",0)==0);
       assert(core->mount(&h,&v,&info)==0&&v);
