@@ -21,6 +21,107 @@ jobs:
         run: |
           test "$(git hash-object Libraries/include/infiltratr/filesystem_module_v2.h)" = 8e2560de76903a5b568fb88151054fa44c892f8e
           make check
+      - name: Verify installed manual and preview
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends poppler-utils
+          cmp docs/CPM.pdf preview/Filesystem-CPM.pdf
+          pdfinfo docs/CPM.pdf | grep -E '^Pages:[[:space:]]+15
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cpmtools
+          make exchange
+      - name: Extended independent model and multivolume stress
+        run: make stress concurrent
+      - name: Compare the released provider using only the replacement test harness
+        run: |
+          set -euo pipefail
+          mkdir -p build/baseline
+          git fetch --no-tags origin e13e71b1f51f8b62b3a1152da51210c9780b6bc4
+          git show e13e71b1f51f8b62b3a1152da51210c9780b6bc4:native/filesystems/cpm/cpm.c > build/baseline/cpm.c
+          cc -std=c11 -Wall -Wextra -Werror -O2 -I Libraries/include -fPIC -fvisibility=hidden -shared -Wl,-z,defs -o build/baseline/CPM.so build/baseline/cpm.c
+          build/qualify_cpm ./build/baseline/CPM.so --metrics | tee build/baseline-metrics.log
+          build/qualify_cpm ./build/CPM.so --metrics | tee build/candidate-metrics.log
+          old=$(awk '/^METRIC:/{print $6}' build/baseline-metrics.log)
+          new=$(awk '/^METRIC:/{print $6}' build/candidate-metrics.log)
+          test "$new" -lt "$old"
+          build/qualify_cpm ./build/baseline/CPM.so --stress
+          build/qualify_cpm ./build/baseline/CPM.so --concurrent
+      - name: Sanitizer qualification
+        run: make sanitize
+      - name: Aggressive native qualification
+        run: |
+          make clean
+          make CFLAGS='-O3 -march=native -flto' check
+
+  publish:
+    needs: read-only
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: Infiltrator-Projects/Libraries
+          ref: b3d162e023c66893115e55f36827dea578cb3a7a
+          path: Libraries
+          persist-credentials: false
+      - name: Build, test and publish the exact native provider
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version=$(cat VERSION)
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$GITHUB_SHA"
+          if gh release view "v$version" >/dev/null 2>&1; then
+            echo "Published version is immutable; increment VERSION for another release."
+            exit 0
+          fi
+          work=$(mktemp -d)
+          trap 'rm -rf -- "$work"' EXIT
+          sh scripts/build-release.sh portable dist
+          common=$(git -C Libraries rev-parse HEAD)
+          curl -fsSL --retry 3 "https://codeload.github.com/$GITHUB_REPOSITORY/tar.gz/$GITHUB_SHA" -o "$work/source.tar.gz"
+          curl -fsSL --retry 3 "https://codeload.github.com/Infiltrator-Projects/Libraries/tar.gz/$common" -o "$work/common.tar.gz"
+          source_hash=$(sha256sum "$work/source.tar.gz" | cut -d' ' -f1)
+          common_hash=$(sha256sum "$work/common.tar.gz" | cut -d' ' -f1)
+          run="dist/filesystem-cpm-$version-native-installer.run"
+          sed -e "s/@SOURCE@/$GITHUB_SHA/g" -e "s/@COMMON@/$common/g" -e "s/@SOURCE_HASH@/$source_hash/g" -e "s/@COMMON_HASH@/$common_hash/g" -e "s/@VERSION@/$version/g" scripts/installer.in > "$run"
+          chmod +x "$run"
+          "$run" --profile aggressive --system-package-mode --build-only --output "$work/native"
+          deb="infiltrator-filesystem-cpm_${version}_amd64.deb"
+          pdf="System/Resources/Documentation/Filesystem-CPM.pdf"
+          so="System/Filesystems/CPM.so"
+          for package in "dist/$deb" "$work/native/$deb"; do
+            test "$(dpkg-deb -f "$package" Package)" = 'infiltrator-filesystem-cpm'
+            test "$(dpkg-deb -f "$package" Version)" = "$version"
+            test "$(dpkg-deb -f "$package" Architecture)" = amd64
+            expected=$(printf './%s\n' "$pdf" "$so" | sort)
+            actual=$(dpkg-deb --fsys-tarfile "$package" | tar -tf - | grep -v '/$' | sort)
+            test "$actual" = "$expected"
+            dpkg-deb -x "$package" "$work/extract"
+            cmp "docs/CPM.pdf" "$work/extract/$pdf"
+            test "$(nm -D --defined-only "$work/extract/$so" | awk '{print $3}')" = infiltrator_filesystem_api_v2
+          done
+          test ! -e "/$pdf"
+          test ! -e "/$so"
+          sudo dpkg -i "$work/native/$deb"
+          cmp "docs/CPM.pdf" "/$pdf"
+          cmp "$work/extract/$so" "/$so"
+          sudo dpkg --purge infiltrator-filesystem-cpm
+          test ! -e "/$pdf"
+          test ! -e "/$so"
+          test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$GITHUB_SHA"
+          gh release create "v$version" --target "$GITHUB_SHA" --title "CPM v$version" --notes "Stable native Common V2 CP/M provider; independently rewritten qualification, geometry-sized tables, bitmapped allocation, near-block placement, hashed directory and extent indices, verified changed-sector publication, incremental accounting and precise diagnostics. Five native OS conventions, 200,000 seeded operations, eight concurrent volumes, sparse defrag and mounted-session rollback qualified. Original physical hardware, actual UEFI and offline power-loss recovery remain separate." "dist/$deb" "$run"
+
+          pdftotext docs/CPM.pdf build/manual.txt
+          grep -F "Version $(cat VERSION)" build/manual.txt
+          grep -F '46226684257' build/manual.txt
+          pdftoppm -f 15 -l 15 -r 100 -png docs/CPM.pdf build/manual
+          test -s build/manual-15.png
       - name: Independent five-convention media exchange
         run: |
           sudo apt-get update
