@@ -7,13 +7,14 @@
 #include <infiltratr/filesystem_module_v2.h>
 #define MAX_BLOCK 16384u
 #define MAX_BLOCKS 65535u
-#define MAX_SLOTS 1024u
+#define MAX_SLOTS 8192u
 #define MAX_EXTENTS 2048u
 #define LOGICAL_EXTENT 16384u
 #define MAX_FILE (MAX_EXTENTS*LOGICAL_EXTENT)
 #define PROFILE 1u
 typedef struct {
-    uint32_t bytes,base,block,blocks,dir_blocks,slots,pointers,factor,extent,variant;
+    uint64_t bytes,medium_end;
+    uint32_t base,block,blocks,dir_blocks,slots,pointers,factor,extent,variant;
     uint32_t sector,sectors,tracks,boot,offset,wide,os,max_extents;
     uint16_t skew[256],inverse[256];
 } Geometry;
@@ -84,19 +85,20 @@ static int build_geometry(Geometry *g,uint64_t bytes,uint32_t sector,uint32_t tr
                           uint32_t sectors,uint32_t block,uint32_t slots,uint32_t boot,
                           uint32_t offset,uint32_t os,uint32_t factor,uint32_t reserved)
 {
+    uint64_t medium_end=(uint64_t)offset+(uint64_t)tracks*sectors*sector;
     if(sector<128||sector>MAX_BLOCK||(sector&(sector-1))||
        block<1024||block>MAX_BLOCK||(block&(block-1))||block%sector||
        !tracks||!sectors||sectors>256||!slots||slots>MAX_SLOTS||boot>=tracks||
-       bytes>UINT32_MAX||bytes!=(uint64_t)offset+(uint64_t)tracks*sectors*sector)
+       medium_end>UINT32_MAX||bytes<medium_end)
         return IFS_FS_UNSUPPORTED;
     uint64_t base=(uint64_t)offset+(uint64_t)boot*sectors*sector;
-    uint32_t blocks=(uint32_t)((bytes-base)/block),dir_blocks=(slots*32u+block-1u)/block;
+    uint32_t blocks=(uint32_t)((medium_end-base)/block),dir_blocks=(slots*32u+block-1u)/block;
     if(reserved>dir_blocks)dir_blocks=reserved;
     uint32_t wide=blocks>=256,capacity=(wide?8u:16u)*block/LOGICAL_EXTENT;
     if(!factor)factor=capacity;
     if(!blocks||blocks>MAX_BLOCKS||dir_blocks>=blocks||!factor||factor>capacity||
        capacity%factor||factor*LOGICAL_EXTENT%block)return IFS_FS_UNSUPPORTED;
-    *g=(Geometry){.bytes=(uint32_t)bytes,.base=(uint32_t)base,.block=block,.blocks=blocks,
+    *g=(Geometry){.bytes=bytes,.medium_end=medium_end,.base=(uint32_t)base,.block=block,.blocks=blocks,
         .dir_blocks=dir_blocks,.slots=slots,.pointers=factor*LOGICAL_EXTENT/block,
         .factor=factor,.extent=factor*LOGICAL_EXTENT,.variant=4,.sector=sector,
         .sectors=sectors,.tracks=tracks,.boot=boot,.offset=offset,.wide=wide,.os=os,
@@ -112,6 +114,7 @@ static int parse_spec(const uint8_t *s,uint64_t bytes,Geometry *g)
     if(s[1]&3u)tracks*=2;
     int rc=build_geometry(g,bytes,sector,tracks,s[3],block,block*s[7]/32,
                            s[5],0,CPM3,0,s[7]);
+    if(!rc&&g->medium_end!=bytes)return IFS_FS_UNSUPPORTED;
     if(!rc)g->variant=equal(s,spec180,8)?1u:equal(s,spec720,8)?2u:3u;
     return rc;
 }
@@ -210,7 +213,7 @@ static int parse_diskdef(const void *data,uint32_t bytes,uint64_t volume,Geometr
     int rc=build_geometry(g,volume,sector,tracks,sectors,block,slots,boot,offset,os,factor,reserved);
     if(rc)return rc;
     if(table_count&&table_count!=sectors)return IFS_FS_INVALID;
-    if(!table_count&&(!skew||skew>sectors))return IFS_FS_INVALID;
+    if(!table_count&&skew>sectors)return IFS_FS_INVALID;
     uint8_t occupied[256];zero(occupied,sizeof(occupied));
     unsigned j=0;
     for(unsigned i=0;i<sectors;i++){
@@ -620,6 +623,7 @@ static int read_path(void *volume,const char *path,uint64_t offset,void *destina
 static unsigned space_state(Volume *v,uint64_t at,uint64_t *end)
 {
     if(at<v->g.base){*end=v->g.base;return IFS_FS_SPACE_RESERVED;}
+    if(at>=v->g.medium_end){*end=v->g.bytes;return IFS_FS_SPACE_RESERVED;}
     uint64_t physical=(at-v->g.base)/v->g.sector;
     uint64_t logical=(physical/v->g.sectors)*v->g.sectors+v->g.inverse[physical%v->g.sectors];
     uint64_t relative=logical*v->g.sector+(at-v->g.base)%v->g.sector;
@@ -1065,10 +1069,14 @@ static int format(const IfsFsHostRuntimeV2 *h,uint32_t variant,const char *label
     zero(temporary,sizeof(*temporary));temporary->host=h;temporary->g=g;
     if(variant==7){
         unsigned bytes=((g.slots+7u)/8u)*128u,blocks=(bytes+g.block-1u)/g.block;
-        if(g.os==CPM3||g.os==P2DOS||bytes>g.extent||g.dir_blocks+blocks>g.blocks){h->release(h->context,temporary);return IFS_FS_UNSUPPORTED;}
-        zero(dir,32);copy(dir+1,"!!!TIME&DAT",11);
-        set_extent(temporary,dir,0,bytes);
-        for(unsigned i=0;i<blocks;i++)set_pointer(temporary,dir,i,g.dir_blocks+i);
+        if(g.os==CPM3||g.os==P2DOS||g.dir_blocks+blocks>g.blocks||((bytes+g.extent-1u)/g.extent)>g.slots){h->release(h->context,temporary);return IFS_FS_UNSUPPORTED;}
+        for(unsigned group=0;group<(bytes+g.extent-1u)/g.extent;group++){
+            uint8_t *d=dir+group*32u;zero(d,32);copy(d+1,"!!!TIME&DAT",11);
+            unsigned length=bytes-group*g.extent;if(length>g.extent)length=g.extent;
+            set_extent(temporary,d,group,length);
+            unsigned count=(length+g.block-1u)/g.block;
+            for(unsigned i=0;i<count;i++)set_pointer(temporary,d,i,g.dir_blocks+group*g.pointers+i);
+        }
         temporary->ds_bytes=bytes;ds_checksums(temporary->ds,bytes);
     }
     int rc=spec?ifs_fs_host_write_bytes_v2(h,0,invalid,sizeof(invalid)):IFS_FS_OK;
