@@ -21,7 +21,7 @@ enum {CPM22,CPM3,P2DOS,ISX,ZSYS};
 
 typedef struct {
     uint8_t user;
-    uint16_t password_slot;
+    uint16_t password_slot,first_slot,last_slot;
     uint32_t size;
     char name[13];
 } File;
@@ -32,7 +32,8 @@ typedef struct {
     const IfsFsHostRuntimeV2 *host;
     Geometry g;
     uint8_t *dir,*allocated;
-    uint16_t *slot_owner,*slot_group;
+    uint16_t *slot_owner,*slot_group,*next_slot,*names,*extents;
+    unsigned hash_size;
     File *files;
     uint32_t count, used;
     unsigned stale,label_slot,dated,ds_owner,ds_bytes;
@@ -51,19 +52,29 @@ static void zero(void *p,size_t n){uint8_t *b=p;while(n--)*b++=0;}
  * floppy no longer reserves storage for 8192 slots and 65535 blocks. */
 static unsigned dir_bytes(const Geometry *g){return g->slots*32u;}
 static unsigned date_bytes(const Geometry *g){return ((g->slots+7u)/8u)*128u;}
+static unsigned bitmap_bytes(const Geometry *g){return (g->blocks+7u)/8u;}
+static unsigned bit(const uint8_t *map,unsigned b){return (map[b/8u]>>(b%8u))&1u;}
+static void mark(uint8_t *map,unsigned b,int used)
+{
+    uint8_t mask=(uint8_t)(1u<<(b%8u));
+    if(used)map[b/8u]|=mask;else map[b/8u]&=(uint8_t)~mask;
+}
 static Volume *allocate_volume(const IfsFsHostRuntimeV2 *h,const Geometry *g)
 {
     size_t db=dir_bytes(g),dates=date_bytes(g);
-    size_t bytes=sizeof(Volume)+(size_t)g->slots*(sizeof(File)+2u*sizeof(uint16_t))+g->blocks+db+dates;
+    unsigned hash_size=2;while(hash_size<2u*g->slots)hash_size*=2u;
+    size_t bytes=sizeof(Volume)+(size_t)g->slots*(sizeof(File)+3u*sizeof(uint16_t))+
+        (size_t)hash_size*2u*sizeof(uint16_t)+bitmap_bytes(g)+db+dates;
 #ifndef IFS_FREESTANDING
     bytes+=db+dates;
 #endif
     Volume *v=h->allocate(h->context,bytes);if(!v)return NULL;
     zero(v,bytes);v->host=h;v->g=*g;
     v->files=(File *)(v+1);v->slot_owner=(uint16_t *)(v->files+g->slots);
-    v->slot_group=v->slot_owner+g->slots;
-    v->allocated=(uint8_t *)(v->slot_group+g->slots);
-    v->dir=v->allocated+g->blocks;v->ds=v->dir+db;
+    v->slot_group=v->slot_owner+g->slots;v->next_slot=v->slot_group+g->slots;
+    v->hash_size=hash_size;v->names=v->next_slot+g->slots;v->extents=v->names+hash_size;
+    v->allocated=(uint8_t *)(v->extents+hash_size);
+    v->dir=v->allocated+bitmap_bytes(g);v->ds=v->dir+db;
 #ifndef IFS_FREESTANDING
     v->rollback_dir=v->ds+dates;v->rollback_ds=v->rollback_dir+db;
 #endif
@@ -315,12 +326,39 @@ static unsigned pointer(Volume *v,const uint8_t *d,unsigned i)
 {
     return !v->g.wide?d[16+i]:(unsigned)d[16+2*i]|((unsigned)d[17+2*i]<<8);
 }
-static unsigned slot_for(Volume *v,File *f,unsigned group)
+/* Hash tables are reconstructed from validated directory records. Entries
+ * are one-based native slot/file indices, never guessed identity. At most
+ * half full; every hash collision is resolved by comparing the exact key. */
+static unsigned name_bucket(Volume *v,unsigned user,const char *name)
 {
-    unsigned owner=(unsigned)(f-v->files)+1u;
-    for(unsigned i=0;i<v->g.slots;i++)if(v->slot_owner[i]==owner&&v->slot_group[i]==group)return i+1u;
-    return 0;
+    uint32_t hash=2166136261u^user;
+    while(*name)hash=(hash^(uint8_t)*name++)*16777619u;
+    unsigned mask=v->hash_size-1u,i=hash&mask;
+    while(v->names[i]){
+        File *f=&v->files[v->names[i]-1u];
+        if(f->user==user&&same(f->name,name))break;
+        i=(i+1u)&mask;
+    }
+    return i;
 }
+static File *find_file(Volume *v,unsigned user,const char *name)
+{
+    unsigned id=v->names[name_bucket(v,user,name)];return id?&v->files[id-1u]:NULL;
+}
+static unsigned extent_bucket(Volume *v,unsigned owner,unsigned group)
+{
+    uint32_t key=(owner<<16)|group;
+    key^=key>>16;key*=0x7feb352du;key^=key>>15;key*=0x846ca68bu;key^=key>>16;
+    unsigned mask=v->hash_size-1u,i=key&mask;
+    while(v->extents[i]){
+        unsigned slot=v->extents[i]-1u;
+        if(v->slot_owner[slot]==owner&&v->slot_group[slot]==group)break;
+        i=(i+1u)&mask;
+    }
+    return i;
+}
+static unsigned slot_for(Volume *v,File *f,unsigned group)
+{ return v->extents[extent_bucket(v,(unsigned)(f-v->files)+1u,group)]; }
 static unsigned file_block(Volume *v,File *f,unsigned i)
 {
     unsigned slot=slot_for(v,f,i/v->g.pointers);
@@ -330,11 +368,13 @@ static int decode(Volume *v)
 {
     int rc=data_read(v,0,v->dir,v->g.slots*32u);
     if(rc)return rc;
-    zero(v->allocated,v->g.blocks);zero(v->files,(size_t)v->g.slots*sizeof *v->files);
+    zero(v->allocated,bitmap_bytes(&v->g));zero(v->files,(size_t)v->g.slots*sizeof *v->files);
+    zero(v->names,(size_t)v->hash_size*sizeof *v->names);zero(v->extents,(size_t)v->hash_size*sizeof *v->extents);
+    zero(v->next_slot,(size_t)v->g.slots*sizeof *v->next_slot);
     zero(v->slot_owner,(size_t)v->g.slots*sizeof *v->slot_owner);
     zero(v->slot_group,(size_t)v->g.slots*sizeof *v->slot_group);
     v->count=0;v->label_slot=0;v->dated=0;v->ds_owner=0;v->ds_bytes=0;
-    for(unsigned i=0;i<v->g.dir_blocks;i++)v->allocated[i]=1;
+    for(unsigned i=0;i<v->g.dir_blocks;i++)mark(v->allocated,i,1);
     v->used=v->g.dir_blocks;
     for(unsigned slot=0;slot<v->g.slots;slot++){
         const uint8_t *d=v->dir+slot*32u;
@@ -358,24 +398,26 @@ static int decode(Volume *v)
         if(record_extent(d)>=v->g.max_extents)return IFS_FS_CORRUPT;
         unsigned ext=record_extent(d)/v->g.factor;
         char name[13];rc=native_name(d,name);if(rc)return rc;
-        unsigned f;
-        for(f=0;f<v->count;f++)if(v->files[f].user==d[0]&&same(v->files[f].name,name))break;
-        if(f==v->count){
+        unsigned bucket=name_bucket(v,d[0],name),id=v->names[bucket];
+        if(!id){
             if(v->count==v->g.slots)return IFS_FS_CORRUPT;
-            v->count++;v->files[f].user=d[0];
-            unsigned i=0;do{v->files[f].name[i]=name[i];}while(name[i++]);
+            id=++v->count;v->names[bucket]=(uint16_t)id;v->files[id-1u].user=d[0];
+            unsigned i=0;do{v->files[id-1u].name[i]=name[i];}while(name[i++]);
         }
-        File *file=&v->files[f];
-        if(slot_for(v,file,ext))return IFS_FS_CORRUPT;
-        v->slot_owner[slot]=(uint16_t)(f+1u);v->slot_group[slot]=(uint16_t)ext;
+        File *file=&v->files[id-1u];unsigned eb=extent_bucket(v,id,ext);
+        if(v->extents[eb])return IFS_FS_CORRUPT;
+        v->slot_owner[slot]=(uint16_t)id;v->slot_group[slot]=(uint16_t)ext;v->extents[eb]=(uint16_t)(slot+1u);
+        if(file->last_slot)v->next_slot[file->last_slot-1u]=(uint16_t)(slot+1u);
+        else file->first_slot=(uint16_t)(slot+1u);
+        file->last_slot=(uint16_t)(slot+1u);
         uint32_t bytes=record_size(v,d),needed=(bytes+v->g.block-1u)/v->g.block;
         if(bytes>v->g.extent)return IFS_FS_CORRUPT;
         for(unsigned k=0;k<(v->g.wide?8u:16u);k++){
             unsigned block=pointer(v,d,k);
             if(!block)continue;
             if(k>=needed||k>=v->g.pointers)return IFS_FS_UNSUPPORTED;
-            if(block<v->g.dir_blocks||block>=v->g.blocks||v->allocated[block])return IFS_FS_CORRUPT;
-            v->allocated[block]=1;v->used++;
+            if(block<v->g.dir_blocks||block>=v->g.blocks||bit(v->allocated,block))return IFS_FS_CORRUPT;
+            mark(v->allocated,block,1);v->used++;
         }
         uint32_t end=ext*v->g.extent+bytes;
         if(end>file->size)file->size=end;
@@ -385,8 +427,7 @@ static int decode(Volume *v)
         if(d[0]<16u||d[0]>31u)continue;
         if(d[12]&31u)return IFS_FS_CORRUPT;
         char name[13];rc=native_name(d,name);if(rc)return rc;
-        File *file=NULL;
-        for(unsigned i=0;i<v->count;i++)if(v->files[i].user==d[0]-16u&&same(v->files[i].name,name)){file=&v->files[i];break;}
+        File *file=find_file(v,d[0]-16u,name);
         if(!file||file->password_slot)return IFS_FS_CORRUPT;
         file->password_slot=(uint16_t)(slot+1u);
     }
@@ -476,9 +517,7 @@ static int resolve(Volume *v,const char *path,unsigned *user,File **file)
     }
     if(!n)return IFS_FS_INVALID;
     name[n]=0;
-    for(unsigned i=0;i<v->count;i++)
-        if(v->files[i].user==*user&&same(v->files[i].name,name)){*file=&v->files[i];return IFS_FS_OK;}
-    return IFS_FS_NOT_FOUND;
+    *file=find_file(v,*user,name);return *file?IFS_FS_OK:IFS_FS_NOT_FOUND;
 }
 /* Passwords are an original CP/M Plus protection mechanism, not
  * modern cryptography. Ask the authenticated host for a credential
@@ -543,8 +582,8 @@ static int stamp_time(const uint8_t *p,int64_t *out)
 }
 static uint32_t attributes(Volume *v,File *f)
 {
-    uint32_t bits=0;unsigned owner=(unsigned)(f-v->files)+1u;
-    for(unsigned i=0;i<v->g.slots;i++)if(v->slot_owner[i]==owner){
+    uint32_t bits=0;
+    for(unsigned slot=f->first_slot;slot;slot=v->next_slot[slot-1u]){unsigned i=slot-1u;
         const uint8_t *d=v->dir+i*32u;
         for(unsigned j=0;j<4;j++)if(d[1+j]&128u)bits|=1u<<j;
         for(unsigned j=0;j<3;j++)if(d[9+j]&128u)bits|=1u<<(8+j);
@@ -585,8 +624,8 @@ static int get_metadata(void *volume,const char *path,IfsFsMetadataV2 *m)
     if(!f)return IFS_FS_OK;
     m->attributes=attributes(v,f);if(m->attributes&256u)m->mode&=~0222u;
     unsigned first=v->g.slots,lowest=MAX_EXTENTS;
-    for(unsigned i=0;i<v->g.slots;i++)if(v->slot_owner[i]==(unsigned)(f-v->files)+1u&&v->slot_group[i]<lowest){
-        first=i;lowest=v->slot_group[i];
+    for(unsigned slot=f->first_slot;slot;slot=v->next_slot[slot-1u]){
+        unsigned i=slot-1u;if(v->slot_group[i]<lowest){first=i;lowest=v->slot_group[i];}
     }
     if(v->ds_owner&&first<v->g.slots){
         const uint8_t *d=v->ds+first*16u;
@@ -667,7 +706,7 @@ static unsigned space_state(Volume *v,uint64_t at,uint64_t *end)
     if(*end>v->g.bytes)*end=v->g.bytes;
     unsigned b=(unsigned)(relative/v->g.block);
     if(b>=v->g.blocks)return IFS_FS_SPACE_RESERVED;
-    return v->allocated[b]?IFS_FS_SPACE_ALLOCATED:IFS_FS_SPACE_FREE;
+    return bit(v->allocated,b)?IFS_FS_SPACE_ALLOCATED:IFS_FS_SPACE_FREE;
 }
 static int allocation(void *volume,uint64_t first,IfsFsAllocationRangeV2 *out,uint32_t cap,uint32_t *written)
 {
@@ -715,7 +754,7 @@ static int encode_path(Volume *v,const char *path,unsigned *user,uint8_t name[11
 static int protected_file(Volume *v,File *f)
 {
     if(v->ds_owner==(unsigned)(f-v->files)+1u)return 1;
-    for(unsigned i=0;i<v->g.slots;i++)if(v->slot_owner[i]==(unsigned)(f-v->files)+1u&&(v->dir[i*32u+9]&128u))return 1;
+    for(unsigned slot=f->first_slot;slot;slot=v->next_slot[slot-1u])if(v->dir[(slot-1u)*32u+9]&128u)return 1;
     return 0;
 }
 /* CP/M is unjournalled. Stage data in currently unowned blocks, flush,
@@ -870,7 +909,7 @@ static int set_metadata(void *volume,const char *path,const IfsFsMetadataV2 *m)
     if(v->ds_owner==(unsigned)(f-v->files)+1u)return IFS_FS_ACCESS;
     uint8_t dir[dir_bytes(&v->g)],dates[date_bytes(&v->g)];copy(dir,v->dir,sizeof(dir));
     if(v->ds_owner)copy(dates,v->ds,v->ds_bytes);
-    for(unsigned i=0;i<v->g.slots;i++)if(v->slot_owner[i]==(unsigned)(f-v->files)+1u){
+    for(unsigned link=f->first_slot;link;link=v->next_slot[link-1u]){unsigned i=link-1u;
         uint8_t *d=dir+i*32u;
         if(m->mask&IFS_FS_META_SET_MODE){
             if(m->mode&0222u)d[9]&=127u;else d[9]|=128u;
@@ -914,7 +953,7 @@ static int remove_file(void *volume,const char *path)
     if(protected_file(v,f))return IFS_FS_ACCESS;
     rc=authorize(v,f,0x20u);if(rc)return rc;
     uint8_t dir[dir_bytes(&v->g)];copy(dir,v->dir,sizeof(dir));
-    for(unsigned i=0;i<v->g.slots;i++)if(v->slot_owner[i]==(unsigned)(f-v->files)+1u){dir[i*32u]=0xe5;clear_stamp(v,dir,i);}
+    for(unsigned link=f->first_slot;link;link=v->next_slot[link-1u]){unsigned i=link-1u;dir[i*32u]=0xe5;clear_stamp(v,dir,i);}
     if(f->password_slot){unsigned slot=f->password_slot-1u;zero(dir+slot*32u,32);dir[slot*32u]=0xe5;clear_stamp(v,dir,slot);}
     return publish(v,dir);
 }
@@ -931,7 +970,7 @@ static int rename_file(void *volume,const char *old,const char *newpath)
     if(!rc)return other==f?IFS_FS_OK:IFS_FS_EXISTS;
     if(rc!=IFS_FS_NOT_FOUND)return rc;
     uint8_t dir[dir_bytes(&v->g)];copy(dir,v->dir,sizeof(dir));
-    for(unsigned i=0;i<v->g.slots;i++)if(v->slot_owner[i]==(unsigned)(f-v->files)+1u){
+    for(unsigned link=f->first_slot;link;link=v->next_slot[link-1u]){unsigned i=link-1u;
         uint8_t *d=dir+i*32u;d[0]=(uint8_t)target;
         for(unsigned j=0;j<11;j++)d[j+1]=(d[j+1]&128u)|name[j];
     }
@@ -954,6 +993,22 @@ static void set_extent(Volume *v,uint8_t *d,unsigned group,uint32_t size)
     d[12]=(uint8_t)(e&31u);d[14]=(uint8_t)(e>>5);
     d[13]=(uint8_t)(v->g.os==ISX?(128u-tail%128u)%128u:tail%128u);d[15]=(uint8_t)((tail+127u)/128u);
 }
+/* Allocate close to the preceding logical block, preferring its successor.
+ * If none exists, start at the first data block. Search both sides with
+ * bounded unsigned arithmetic, preserving all preflight reservations. */
+static unsigned nearby(const Geometry *g,const uint8_t *map,unsigned previous)
+{
+    if(previous<g->dir_blocks||previous>=g->blocks){
+        for(unsigned b=g->dir_blocks;b<g->blocks;b++)if(!bit(map,b))return b;
+        return 0;
+    }
+    for(unsigned d=1;d<g->blocks;d++){
+        if(d<g->blocks-previous&&!bit(map,previous+d))return previous+d;
+        if(d<=previous-g->dir_blocks&&!bit(map,previous-d))return previous-d;
+        if(d>=g->blocks-previous&&d>previous-g->dir_blocks)break;
+    }
+    return 0;
+}
 static int change(Volume *v,const char *path,uint64_t offset,const void *src,uint32_t bytes,int trunc)
 {
     int rc=writable(v);if(rc)return rc;
@@ -969,14 +1024,14 @@ static int change(Volume *v,const char *path,uint64_t offset,const void *src,uin
     unsigned blocks=(size+block-1)/block,groups=size?(size+v->g.extent-1)/v->g.extent:1;
     uint16_t *next=v->host->allocate(v->host->context,(blocks?blocks:1)*sizeof(*next));
     uint8_t *staged=v->host->allocate(v->host->context,blocks?blocks:1);
-    uint8_t *busy=v->host->allocate(v->host->context,v->g.blocks);
+    uint8_t *busy=v->host->allocate(v->host->context,bitmap_bytes(&v->g));
     uint8_t *dir=v->host->allocate(v->host->context,v->g.slots*32u);
     uint8_t *data=v->host->allocate(v->host->context,block);
     if(!next||!staged||!busy||!dir||!data){rc=IFS_FS_NO_MEMORY;goto done;}
-    copy(dir,v->dir,v->g.slots*32u);copy(busy,v->allocated,v->g.blocks);zero(staged,blocks);
+    copy(dir,v->dir,v->g.slots*32u);copy(busy,v->allocated,bitmap_bytes(&v->g));zero(staged,blocks);
     uint8_t attrs[11],old_stamp[10];zero(old_stamp,10);
     unsigned owner=(unsigned)(f-v->files)+1u,found=0;
-    for(unsigned i=0;i<v->g.slots;i++)if(v->slot_owner[i]==owner){
+    for(unsigned link=f->first_slot;link;link=v->next_slot[link-1u]){unsigned i=link-1u;
         if(!found){copy(attrs,v->dir+i*32u+1,11);const uint8_t *p=stamp(v,i);if(p)copy(old_stamp,p,10);}
         found=1;dir[i*32u]=0xe5;clear_stamp(v,dir,i);
     }
@@ -991,22 +1046,20 @@ static int change(Volume *v,const char *path,uint64_t offset,const void *src,uin
     }
     unsigned free_count=v->g.blocks-v->used;
     if(needed>free_count){rc=IFS_FS_NO_SPACE;goto done;}
-    unsigned cow_budget=free_count-needed,fresh=v->g.dir_blocks;
-    /* Reservations only add occupied blocks, so one monotonic search
-     * suffices for the entire mutation instead of rescanning from zero. */
+    unsigned cow_budget=free_count-needed,previous_block=0;
     for(unsigned i=0;i<blocks;i++){
         uint32_t lo=i*block,hi=lo+block;
         unsigned b=file_block(v,f,i);
         int touched=!trunc&&offset<hi&&end>lo;
         int clear_tail=(size>old&&old>lo&&old<hi&&b)||(size<old&&size>lo&&size<hi&&b);
         if(touched||clear_tail){
-            if(b&&!cow_budget){next[i]=(uint16_t)b;staged[i]=2;continue;}
+            if(b&&!cow_budget){next[i]=(uint16_t)b;staged[i]=2;previous_block=b;continue;}
             if(b)cow_budget--;
-            while(fresh<v->g.blocks&&busy[fresh])fresh++;
-            if(fresh==v->g.blocks){rc=IFS_FS_NO_SPACE;goto done;}
-            busy[fresh]=1;b=fresh++;staged[i]=1;
+            unsigned fresh=nearby(&v->g,busy,previous_block?previous_block:b);
+            if(!fresh){rc=IFS_FS_NO_SPACE;goto done;}
+            mark(busy,fresh,1);b=fresh;staged[i]=1;
         } else if(lo>=old)b=0;
-        next[i]=(uint16_t)b;
+        next[i]=(uint16_t)b;if(b)previous_block=b;
     }
     /* Missing physical extents are genuine sparse ranges. Allocate a
      * directory record only for a populated group or the logical EOF. */
@@ -1194,7 +1247,7 @@ static int plan_one(void *volume,const char *path,uint32_t policy,void **out,con
     if(fragmented){
         unsigned run=0;start=0;
         for(unsigned i=v->g.dir_blocks;i<v->g.blocks;i++){
-            if((busy?busy:v->allocated)[i])run=0;else if(++run==count){start=i+1-count;break;}
+            if(bit(busy?busy:v->allocated,i))run=0;else if(++run==count){start=i+1-count;break;}
         }
         if(!start)return IFS_FS_NO_SPACE;
     }
@@ -1234,7 +1287,7 @@ static int execute_one(void *volume,void *plan,uint64_t *moved)
         unsigned old=file_block(v,f,i);
         if((old!=0)!=p->payload[i])return IFS_FS_CORRUPT;
         if(!old)continue;
-        unsigned b=p->start+rank;if(b>=v->g.blocks||v->allocated[b])return IFS_FS_BUSY;
+        unsigned b=p->start+rank;if(b>=v->g.blocks||bit(v->allocated,b))return IFS_FS_BUSY;
         unsigned slot=slot_for(v,f,i/v->g.pointers);if(!slot)return IFS_FS_CORRUPT;
         set_pointer(v,dir+(slot-1u)*32u,i%v->g.pointers,b);
         unsigned n=p->size-i*v->g.block;if(n>v->g.block)n=v->g.block;
@@ -1285,10 +1338,10 @@ static int plan_file(void *volume,const char *path,uint32_t policy,void **out)
     if(!same(path,"/"))return plan_one(v,path,policy,out,NULL);
     if(v->stale)return IFS_FS_BUSY;
     VolumePlan *p=v->host->allocate(v->host->context,sizeof(*p)+v->count*sizeof(Plan*));
-    uint8_t *busy=v->host->allocate(v->host->context,v->g.blocks);
+    uint8_t *busy=v->host->allocate(v->host->context,bitmap_bytes(&v->g));
     if(!p||!busy){if(p)v->host->release(v->host->context,p);if(busy)v->host->release(v->host->context,busy);return IFS_FS_NO_MEMORY;}
     zero(p,sizeof(*p));p->kind=1;p->generation=v->generation;
-    copy(busy,v->allocated,v->g.blocks);
+    copy(busy,v->allocated,bitmap_bytes(&v->g));
     int rc=IFS_FS_OK;
     for(unsigned i=0;i<v->count;i++){
         File *f=&v->files[i];
@@ -1301,8 +1354,8 @@ static int plan_file(void *volume,const char *path,uint32_t policy,void **out)
         rc=plan_one(v,pathbuf,0,&one,busy);
         if(rc)break;
         Plan *file=one;v->plan=NULL;p->files[p->count++]=file;
-        for(unsigned j=0;j<blocks;j++){unsigned b=file_block(v,f,j);if(b)busy[b]=0;}
-        for(unsigned j=0;j<count;j++)busy[file->start+j]=1;
+        for(unsigned j=0;j<blocks;j++){unsigned b=file_block(v,f,j);if(b)mark(busy,b,0);}
+        for(unsigned j=0;j<count;j++)mark(busy,file->start+j,1);
     }
     v->host->release(v->host->context,busy);
     if(rc){free_volume_plan(v,p);return rc;}
@@ -1449,11 +1502,8 @@ static int set_password_property(void *volume,const char *path,const char *key,
         uint8_t *d=dir+(slot-1u)*32u;zero(d,32);clear_stamp(v,dir,slot-1u);
         if(f){
             d[0]=(uint8_t)(f->user+16u);
-            unsigned owner=(unsigned)(f-v->files)+1u;
-            for(unsigned i=0;i<v->g.slots;i++)if(v->slot_owner[i]==owner){
-                for(unsigned j=0;j<11;j++)d[1+j]=v->dir[i*32u+1u+j]&127u;
-                break;
-            }
+            unsigned i=f->first_slot-1u;
+            for(unsigned j=0;j<11;j++)d[1+j]=v->dir[i*32u+1u+j]&127u;
         }else{d[0]=0x20;d[12]=16u;for(unsigned i=0;i<11;i++)d[1+i]=' ';}
     }
     uint8_t *d=dir+(slot-1u)*32u;
@@ -1468,7 +1518,7 @@ static int set_password_property(void *volume,const char *path,const char *key,
         d[12]=(uint8_t)((d[12]&31u)|mode);
     }else if(f){zero(d,32);d[0]=0xe5;clear_stamp(v,dir,slot-1u);}
     else{d[12]&=127u;d[13]=0;zero(d+16,8);}
-    if(f)for(unsigned i=0;i<v->g.slots;i++)if(v->slot_owner[i]==(unsigned)(f-v->files)+1u){
+    if(f)for(unsigned link=f->first_slot;link;link=v->next_slot[link-1u]){unsigned i=link-1u;
         uint8_t *p=mutable_stamp(v,dir,i);if(p)p[8]=(uint8_t)mode;
     }
     return publish(v,dir);
@@ -1491,7 +1541,7 @@ static int scrub_volume(void *volume,uint32_t flags,uint64_t *errors)
     *errors=0;if(v->stale)return IFS_FS_BUSY;
     Volume *fresh;int rc=load(v->host,&fresh);if(rc){if(rc==IFS_FS_CORRUPT)*errors=1;return rc;}
     uint8_t block[MAX_BLOCK];
-    for(unsigned b=0;b<fresh->g.blocks;b++)if(fresh->allocated[b]){
+    for(unsigned b=0;b<fresh->g.blocks;b++)if(bit(fresh->allocated,b)){
         rc=data_read(fresh,(uint64_t)b*fresh->g.block,block,fresh->g.block);
         if(rc){*errors=1;break;}
     }
