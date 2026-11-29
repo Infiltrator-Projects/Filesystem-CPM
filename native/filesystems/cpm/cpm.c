@@ -1048,7 +1048,6 @@ static int map_file(void *volume,const char *path,uint64_t first,IfsFsExtentV2 *
     *written=0;if(!out||!cap)return IFS_FS_INVALID;
     Volume *v=volume;unsigned u;File *f;int rc=resolve(v,path,&u,&f);if(rc)return rc;
     if(!f)return IFS_FS_INVALID;
-    if(v->ds_owner==(unsigned)(f-v->files)+1u)return IFS_FS_ACCESS;
     rc=authorize(v,f,0x80u);if(rc)return rc;
     /* Emit complete logical coverage, with explicit holes instead of
      * fabricated physical ranges. Merge only consecutive native blocks
@@ -1076,6 +1075,7 @@ static int map_file(void *volume,const char *path,uint64_t first,IfsFsExtentV2 *
 }
 #ifndef IFS_FREESTANDING
 typedef struct {
+    unsigned kind;
     uint64_t generation;
     unsigned blocks,allocated,start,done;
     uint32_t size;
@@ -1084,7 +1084,7 @@ typedef struct {
      * allocated bytes, in logical order, including the short final block. */
     uint8_t payload[];
 } Plan;
-static int plan_file(void *volume,const char *path,uint32_t policy,void **out)
+static int plan_one(void *volume,const char *path,uint32_t policy,void **out,const uint8_t *busy)
 {
     if(!out)return IFS_FS_INVALID;
     *out=NULL;Volume *v=volume;if(!v||policy)return IFS_FS_INVALID;
@@ -1104,7 +1104,7 @@ static int plan_file(void *volume,const char *path,uint32_t policy,void **out)
     if(fragmented){
         unsigned run=0;start=0;
         for(unsigned i=v->g.dir_blocks;i<v->g.blocks;i++){
-            if(v->allocated[i])run=0;else if(++run==count){start=i+1-count;break;}
+            if((busy?busy:v->allocated)[i])run=0;else if(++run==count){start=i+1-count;break;}
         }
         if(!start)return IFS_FS_NO_SPACE;
     }
@@ -1127,7 +1127,7 @@ static int plan_file(void *volume,const char *path,uint32_t policy,void **out)
     }
     v->plan=p;*out=p;return IFS_FS_OK;
 }
-static int execute_plan(void *volume,void *plan,uint64_t *moved)
+static int execute_one(void *volume,void *plan,uint64_t *moved)
 {
     if(!moved)return IFS_FS_INVALID;
     *moved=0;Volume *v=volume;int rc=writable(v);if(rc)return rc;
@@ -1158,7 +1158,7 @@ static int execute_plan(void *volume,void *plan,uint64_t *moved)
     if(!rc){p->generation=v->generation;p->done=1;*moved=total;}
     return rc;
 }
-static int verify_plan(void *volume,void *plan)
+static int verify_one(void *volume,void *plan)
 {
     Volume *v=volume;if(!v||!plan||v->plan!=plan)return IFS_FS_INVALID;
     Plan *p=plan;if(!p->done||p->generation!=v->generation)return IFS_FS_BUSY;
@@ -1178,9 +1178,89 @@ static int verify_plan(void *volume,void *plan)
     }
     return rank==p->allocated?IFS_FS_OK:IFS_FS_CORRUPT;
 }
+/* A volume plan is an immutable sequence of independently verified
+ * file plans. Simulate the free map before any write; each step can
+ * reuse only blocks released by an earlier completed publication. */
+typedef struct {unsigned kind,count,done;uint64_t generation;Plan *files[];} VolumePlan;
+static void free_volume_plan(Volume *v,VolumePlan *p)
+{
+    for(unsigned i=0;i<p->count;i++)v->host->release(v->host->context,p->files[i]);
+    v->host->release(v->host->context,p);
+}
+static int plan_file(void *volume,const char *path,uint32_t policy,void **out)
+{
+    if(!out)return IFS_FS_INVALID;
+    *out=NULL;Volume *v=volume;if(!v||!path||policy)return IFS_FS_INVALID;
+    if(v->plan)return IFS_FS_BUSY;
+    if(!same(path,"/"))return plan_one(v,path,policy,out,NULL);
+    if(v->stale)return IFS_FS_BUSY;
+    VolumePlan *p=v->host->allocate(v->host->context,sizeof(*p)+v->count*sizeof(Plan*));
+    uint8_t *busy=v->host->allocate(v->host->context,v->g.blocks);
+    if(!p||!busy){if(p)v->host->release(v->host->context,p);if(busy)v->host->release(v->host->context,busy);return IFS_FS_NO_MEMORY;}
+    zero(p,sizeof(*p));p->kind=1;p->generation=v->generation;
+    copy(busy,v->allocated,v->g.blocks);
+    int rc=IFS_FS_OK;
+    for(unsigned i=0;i<v->count;i++){
+        File *f=&v->files[i];
+        if(v->ds_owner==i+1u)continue; /* fixed-format metadata, never relocate */
+        unsigned count=0,start=0,fragmented=0,blocks=(f->size+v->g.block-1)/v->g.block;
+        for(unsigned j=0;j<blocks;j++){
+            unsigned b=file_block(v,f,j);if(!b)continue;
+            if(!count)start=b;else if(b!=start+count)fragmented=1;
+            count++;
+        }
+        if(!fragmented)continue;
+        if(protected_file(v,f)){rc=IFS_FS_ACCESS;break;}
+        rc=authorize(v,f,0xc0u);if(rc)break;
+        char pathbuf[17];canonical_path(f,pathbuf);void *one=NULL;
+        rc=plan_one(v,pathbuf,0,&one,busy);
+        if(rc)break;
+        Plan *file=one;v->plan=NULL;p->files[p->count++]=file;
+        for(unsigned j=0;j<blocks;j++){unsigned b=file_block(v,f,j);if(b)busy[b]=0;}
+        for(unsigned j=0;j<count;j++)busy[file->start+j]=1;
+    }
+    v->host->release(v->host->context,busy);
+    if(rc){free_volume_plan(v,p);return rc;}
+    v->plan=p;*out=p;return IFS_FS_OK;
+}
+static int execute_plan(void *volume,void *plan,uint64_t *moved)
+{
+    if(!moved)return IFS_FS_INVALID;
+    *moved=0;Volume *v=volume;if(!v||!plan||v->plan!=plan)return IFS_FS_INVALID;
+    if(!*(const unsigned*)plan)return execute_one(v,plan,moved);
+    VolumePlan *p=plan;
+    if(p->generation!=v->generation)return IFS_FS_BUSY;
+    int rc=writable(v);if(rc)return rc;
+    while(p->done<p->count){
+        Plan *one=p->files[p->done];one->generation=v->generation;v->plan=one;
+        uint64_t n=0;rc=execute_one(v,one,&n);
+        if(!rc)rc=verify_one(v,one);
+        v->plan=p;p->generation=v->generation;
+        *moved+=n;
+        if(rc)return rc;
+        p->done++;
+    }
+    return IFS_FS_OK;
+}
+static int verify_plan(void *volume,void *plan)
+{
+    Volume *v=volume;if(!v||!plan||v->plan!=plan)return IFS_FS_INVALID;
+    if(!*(const unsigned*)plan)return verify_one(v,plan);
+    VolumePlan *p=plan;
+    if(p->generation!=v->generation||p->done!=p->count)return IFS_FS_BUSY;
+    for(unsigned i=0;i<p->count;i++){
+        Plan *one=p->files[i];one->generation=v->generation;v->plan=one;
+        int rc=verify_one(v,one);v->plan=p;if(rc)return rc;
+    }
+    return IFS_FS_OK;
+}
 static void release_plan(void *volume,void *plan)
 {
-    Volume *v=volume;if(v&&plan&&v->plan==plan){v->plan=NULL;v->host->release(v->host->context,plan);}
+    Volume *v=volume;if(v&&plan&&v->plan==plan){
+        v->plan=NULL;
+        if(*(const unsigned*)plan)free_volume_plan(v,plan);
+        else v->host->release(v->host->context,plan);
+    }
 }
 static int default_profile(IfsFsFormatProfileV2 *p)
 {
