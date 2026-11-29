@@ -227,6 +227,23 @@ int main(int argc,char **argv){
       assert(core->stat(v,"/03/MOVED.BIN",&e)==IFS_FS_NOT_FOUND);
       assert(vol->query(v,&info)==0&&info.free_bytes==173u*1024u);
       assert(core->unmount(v)==0&&!c.allocs);
+      /* Sparse relocation must preserve allocation count, all holes and EOF. */
+      assert(core->mount(&h,&v,&info)==0&&v);
+      assert(core->create(v,"/00/SPARSE.BIN",IFS_FS_ENTRY_FILE)==0);
+      assert(core->create(v,"/00/FILL.BIN",IFS_FS_ENTRY_FILE)==0);
+      assert(core->write(v,"/00/SPARSE.BIN",0,"A",1)==0);
+      assert(core->write(v,"/00/FILL.BIN",0,"F",1)==0);
+      assert(core->write(v,"/00/SPARSE.BIN",4096,"B",1)==0);
+      assert(vol->query(v,&info)==0);
+      uint64_t sparse_free=info.free_bytes,sparse_moved=0;void *sparse_plan=NULL;
+      assert(defrag->plan(v,"/00/SPARSE.BIN",0,&sparse_plan)==0&&sparse_plan);
+      assert(defrag->execute(v,sparse_plan,&sparse_moved)==0&&sparse_moved==1025);
+      assert(defrag->verify(v,sparse_plan)==0);defrag->release_plan(v,sparse_plan);
+      assert(vol->query(v,&info)==0&&info.free_bytes==sparse_free);
+      assert(core->read(v,"/00/SPARSE.BIN",0,actual,4097)==0&&actual[0]=='A'&&actual[4096]=='B');
+      for(unsigned j=1;j<4096;j++)assert(actual[j]==0);
+      assert(core->remove(v,"/00/SPARSE.BIN")==0&&core->remove(v,"/00/FILL.BIN")==0);
+      assert(core->unmount(v)==0&&!c.allocs);
       /* Native date records, not a synthetic metadata sidecar. */
       assert(vol->format(&h,5,"",0)==0);
       assert(core->mount(&h,&v,&info)==0&&v);
