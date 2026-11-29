@@ -51,6 +51,10 @@ jobs:
           cpmcp -f pcw build/native.img 3:note.txt build/native-note.txt
           cmp build/note.txt build/native-note.txt
           build/test_cpm ./build/freestanding/CPM.so build/native.img build/native-proof.bin
+          build/test_cpm ./build/CPM.so build/native720.img build/expected720.bin --720
+          fsck.cpm -n -f amstrad build/native720.img
+          cpmcp -f amstrad build/native720.img 0:large.bin build/restored720.bin
+          cmp build/expected720.bin build/restored720.bin
       - name: Sanitizer qualification
         run: |
           make clean
