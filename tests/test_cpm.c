@@ -20,6 +20,13 @@ static int rd(void *p,uint64_t off,void *out,uint32_t n){
  if(c->fd>=0)return pread(c->fd,out,n,(off_t)off)==(ssize_t)n?0:-1;
  memcpy(out,image+off,n);return 0;
 }
+static int wr(void *p,uint64_t off,const void *in,uint32_t n){
+ struct context*c=p;assert(n&&n<=4096u&&!(off%c->sector)&&!(n%c->sector)&&off<=SIZE&&n<=SIZE-off);
+ if(c->fail)return -1;
+ if(c->fd>=0)return pwrite(c->fd,in,n,(off_t)off)==(ssize_t)n?0:-1;
+ memcpy(image+off,in,n);return 0;
+}
+static int flush(void *p){struct context*c=p;return c->fd>=0?fsync(c->fd):0;}
 static void *allocate(void*p,size_t n){struct context*c=p;void*m=malloc(n);if(m)c->allocs++;return m;}
 static void release(void*p,void*m){struct context*c=p;assert(m&&c->allocs);c->allocs--;free(m);}
 static void header(void){
@@ -42,17 +49,39 @@ static void expect(const IfsFsCoreOpsV2*core,IfsFsHostRuntimeV2*h,struct context
  uint32_t variant=99;int rc=core->probe(h,&variant);if(rc!=want)fprintf(stderr,"probe expected %d got %d\n",want,rc);assert(rc==want&&variant==(want==0?1u:0u)&&!c->allocs);
 }
 int main(int argc,char **argv){
- assert(argc==2||argc==4);
+ assert(argc==2||argc==4||argc==3);
  if(argc==4){int fd=open(argv[3],O_RDONLY);assert(fd>=0&&read(fd,proof,LENGTH)==LENGTH&&!close(fd));}
  else for(unsigned i=0;i<LENGTH;i++)proof[i]=(uint8_t)(i*31u+i/7u);
  void *lib=dlopen(argv[1],RTLD_NOW|RTLD_LOCAL);assert(lib);
  IfsFsModuleApiEntryV2 get=(IfsFsModuleApiEntryV2)dlsym(lib,IFS_FS_COMMON_EXPORT_V2);assert(get);
  const IfsFsModuleApiV2*a=get();assert(ifs_fs_api_v2_valid(a,"cpm"));
  const IfsFsCoreOpsV2*core=(const void*)ifs_fs_group_v2(a,IFS_FS_GROUP_CORE);
- assert(core&&core->mount&&core->read&&!core->write&&!ifs_fs_group_v2(a,IFS_FS_GROUP_DEFRAG));
+ assert(core&&core->mount&&core->read);
+ const IfsFsVolumeOpsV2*vol=(const void*)ifs_fs_group_v2(a,IFS_FS_GROUP_VOLUME);
+ const IfsFsAllocationOpsV2*alloc=(const void*)ifs_fs_group_v2(a,IFS_FS_GROUP_ALLOCATION);
+ assert(vol&&vol->check&&alloc&&alloc->map);
+ int hosted=(a->runtime_profiles&IFS_FS_PROFILE_HOSTED)!=0;
+ assert(!!core->write==hosted&&!!vol->format==hosted);
  struct context c={.fd=-1};
+ if(argc==3){
+  assert(hosted);c.fd=open(argv[2],O_CREAT|O_TRUNC|O_RDWR,0600);
+  assert(c.fd>=0&&!ftruncate(c.fd,SIZE));
+ }
  if(argc==4){struct stat st;c.fd=open(argv[2],O_RDONLY);assert(c.fd>=0&&!fstat(c.fd,&st)&&st.st_size==SIZE);}
  IfsFsHostRuntimeV2 h={.abi_version=2,.structure_bytes=sizeof(h),.capabilities=IFS_FS_HOST_READ_ONLY,.volume_bytes=SIZE,.maximum_transfer_bytes=4096,.context=&c,.read_at=rd,.allocate=allocate,.release=release};
+ if(argc==3){
+  c.sector=512;h.logical_sector_bytes=h.physical_sector_bytes=512;
+  h.capabilities=IFS_FS_HOST_EXCLUSIVE|IFS_FS_HOST_DURABLE;h.write_at=wr;h.flush=flush;
+  assert(vol->format(&h,1,"",0)==0);
+  void *v=NULL;IfsFsVolumeInfoV2 info={.structure_bytes=sizeof(info)};
+  assert(core->mount(&h,&v,&info)==0&&v);
+  assert(core->create(v,"/00/PROOF.BIN",IFS_FS_ENTRY_FILE)==0);
+  assert(core->write(v,"/00/PROOF.BIN",0,proof,LENGTH)==0);
+  assert(core->create(v,"/03/NOTE.TXT",IFS_FS_ENTRY_FILE)==0);
+  assert(core->write(v,"/03/NOTE.TXT",0,"yes",3)==0);
+  assert(core->unmount(v)==0&&!c.allocs);
+  assert(!close(c.fd)&&!dlclose(lib));return 0;
+ }
  for(c.sector=512;c.sector<=4096;c.sector*=8){
   h.logical_sector_bytes=h.physical_sector_bytes=c.sector;
   if(argc==2)fixture();
@@ -73,9 +102,45 @@ int main(int argc,char **argv){
   if(argc==2){
     c.fail=1;expect(core,&h,&c,IFS_FS_IO_ERROR);c.fail=0;
     image[BASE+32+16]=2;expect(core,&h,&c,IFS_FS_CORRUPT);
-    fixture();image[BASE+32+16]=0;expect(core,&h,&c,IFS_FS_UNSUPPORTED);
+    fixture();image[BASE+32+16]=0;expect(core,&h,&c,IFS_FS_OK);
+    assert(core->mount(&h,&v,&info)==IFS_FS_ACCESS&&!v);
+    fixture();
     fixture();image[0x2b]=0;expect(core,&h,&c,IFS_FS_NOT_FOUND);
     fixture();image[128+4]=9;expect(core,&h,&c,IFS_FS_UNSUPPORTED);
+    if(hosted){
+      h.capabilities=IFS_FS_HOST_EXCLUSIVE|IFS_FS_HOST_DURABLE;h.write_at=wr;h.flush=flush;
+      assert(vol->format(&h,1,"",0)==0);
+      assert(core->mount(&h,&v,&info)==0&&v&&info.free_bytes==173u*1024u);
+      assert(core->create(v,"/00/NEW.BIN",IFS_FS_ENTRY_FILE)==0);
+      assert(core->create(v,"/00/new.bin",IFS_FS_ENTRY_FILE)==IFS_FS_EXISTS);
+      assert(core->write(v,"/00/NEW.BIN",0,proof,LENGTH)==0);
+      assert(core->read(v,"/00/NEW.BIN",0,actual,LENGTH)==0&&!memcmp(proof,actual,LENGTH));
+      assert(core->write(v,"/00/NEW.BIN",1021,"hello",5)==0);
+      assert(core->read(v,"/00/NEW.BIN",1021,actual,5)==0&&!memcmp(actual,"hello",5));
+      assert(core->truncate(v,"/00/NEW.BIN",1023)==0);
+      assert(core->truncate(v,"/00/NEW.BIN",50000)==0);
+      assert(core->read(v,"/00/NEW.BIN",1021,actual,5000)==0);
+      assert(!memcmp(actual,"he",2));for(unsigned i=2;i<5000;i++)assert(!actual[i]);
+      assert(core->write(v,"/00/NEW.BIN",49997,"end",3)==0);
+      assert(core->rename(v,"/00/NEW.BIN","/03/MOVED.BIN")==0);
+      assert(core->stat(v,"/00/NEW.BIN",&e)==IFS_FS_NOT_FOUND);
+      assert(core->stat(v,"/03/MOVED.BIN",&e)==0&&e.size_bytes==50000);
+      uint64_t cursor=0,freebytes=0;uint32_t n;IfsFsAllocationRangeV2 ranges[3];
+      while(cursor<SIZE){
+        assert(alloc->map(v,cursor,ranges,3,&n)==0&&n);
+        for(unsigned i=0;i<n;i++){assert(ranges[i].physical_offset==cursor&&ranges[i].length);cursor+=ranges[i].length;if(ranges[i].state==IFS_FS_SPACE_FREE)freebytes+=ranges[i].length;}
+      }
+      assert(alloc->map(v,cursor,ranges,3,&n)==IFS_FS_END&&!n);
+      assert(vol->query(v,&info)==0&&freebytes==info.free_bytes);
+      assert(core->unmount(v)==0&&!c.allocs);
+      assert(core->mount(&h,&v,&info)==0&&v);
+      assert(core->read(v,"/03/MOVED.BIN",49997,actual,3)==0&&!memcmp(actual,"end",3));
+      assert(core->remove(v,"/03/MOVED.BIN")==0);
+      assert(core->stat(v,"/03/MOVED.BIN",&e)==IFS_FS_NOT_FOUND);
+      assert(vol->query(v,&info)==0&&info.free_bytes==173u*1024u);
+      assert(core->unmount(v)==0&&!c.allocs);
+      h.capabilities=IFS_FS_HOST_READ_ONLY;h.write_at=NULL;h.flush=NULL;
+    }
   }
  }
  if(c.fd>=0)assert(!close(c.fd));
