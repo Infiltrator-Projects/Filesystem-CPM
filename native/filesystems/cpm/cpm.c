@@ -34,6 +34,10 @@ typedef struct {
     uint32_t count, used;
     unsigned stale, special, label_slot, dated, ds_owner, ds_bytes;
     uint8_t ds[MAX_SLOTS*16u];
+#ifndef IFS_FREESTANDING
+    uint8_t rollback_dir[MAX_SLOTS*32u],rollback_ds[MAX_SLOTS*16u];
+    unsigned rollback_bytes,rollback_ready;
+#endif
     uint64_t generation;
     void *plan;
 } Volume;
@@ -724,7 +728,10 @@ static int publish_dates(Volume *v,const uint8_t *dir,const uint8_t *override,un
         }
         ds_checksums(dates,v->ds_bytes);
     }
-    v->stale=1;
+    copy(v->rollback_dir,v->dir,v->g.slots*32u);
+    v->rollback_bytes=v->ds_bytes;
+    if(v->ds_bytes)copy(v->rollback_ds,v->ds,v->ds_bytes);
+    v->rollback_ready=1;v->stale=1;
     int rc=IFS_FS_OK;
     if(v->ds_owner&&!equal(v->ds,dates,v->ds_bytes)){
         rc=data_write(v,(uint64_t)v->g.dir_blocks*v->g.block,dates,v->ds_bytes);
@@ -733,7 +740,27 @@ static int publish_dates(Volume *v,const uint8_t *dir,const uint8_t *override,un
     if(!rc)rc=data_write(v,0,dir,v->g.slots*32u);
     if(!rc&&v->host->flush(v->host->context))rc=IFS_FS_IO_ERROR;
     if(!rc)rc=decode(v);
-    if(!rc){v->stale=0;v->generation++;}
+    if(!rc){v->stale=0;v->rollback_ready=0;v->generation++;}
+    return rc;
+}
+/* A failed directory publication never overwrote old file blocks.
+ * Restore the verified pre-publication directory and DateStamper records
+ * while the exclusive lease and original in-memory snapshot still exist.
+ * No claim of power-loss journalling is made for native CP/M. */
+static int recover_volume(void *volume,uint32_t flags,uint64_t *repaired)
+{
+    Volume *v=volume;if(!v||!repaired||flags)return IFS_FS_INVALID;
+    *repaired=0;
+    if(v->host->capabilities&IFS_FS_HOST_READ_ONLY)return IFS_FS_ACCESS;
+    if(!v->stale){Volume *fresh;int rc=load(v->host,&fresh);if(!rc)v->host->release(v->host->context,fresh);return rc;}
+    if(!v->rollback_ready)return IFS_FS_CORRUPT;
+    int rc=IFS_FS_OK;
+    if(v->rollback_bytes)rc=data_write(v,(uint64_t)v->g.dir_blocks*v->g.block,v->rollback_ds,v->rollback_bytes);
+    if(!rc&&v->host->flush(v->host->context))rc=IFS_FS_IO_ERROR;
+    if(!rc)rc=data_write(v,0,v->rollback_dir,v->g.slots*32u);
+    if(!rc&&v->host->flush(v->host->context))rc=IFS_FS_IO_ERROR;
+    if(!rc)rc=decode(v);
+    if(!rc){v->stale=0;v->rollback_ready=0;v->generation++;*repaired=1;}
     return rc;
 }
 static int publish(Volume *v,const uint8_t *dir){return publish_dates(v,dir,NULL,0);}
@@ -1022,6 +1049,7 @@ static int map_file(void *volume,const char *path,uint64_t first,IfsFsExtentV2 *
     Volume *v=volume;unsigned u;File *f;int rc=resolve(v,path,&u,&f);if(rc)return rc;
     if(!f)return IFS_FS_INVALID;
     if(v->ds_owner==(unsigned)(f-v->files)+1u)return IFS_FS_ACCESS;
+    rc=authorize(v,f,0x80u);if(rc)return rc;
     unsigned blocks=(f->size+v->g.block-1)/v->g.block;
     for(unsigned i=0;i<blocks;i++)if(!file_block(v,f,i))return IFS_FS_UNSUPPORTED;
     uint64_t index=0;
@@ -1148,11 +1176,11 @@ static const IfsFsFormatProfileOpsV2 format_profile={
 static const IfsFsDefragOpsV2 defrag_ops={
  .header={2,sizeof(IfsFsDefragOpsV2),IFS_FS_GROUP_DEFRAG,0,IFS_FS_DEFRAG_MAP
 #ifndef IFS_FREESTANDING
- |IFS_FS_DEFRAG_PLAN|IFS_FS_DEFRAG_EXECUTE|IFS_FS_DEFRAG_VERIFY
+ |IFS_FS_DEFRAG_PLAN|IFS_FS_DEFRAG_EXECUTE|IFS_FS_DEFRAG_VERIFY|IFS_FS_DEFRAG_RECOVER
 #endif
  },.map=map_file
 #ifndef IFS_FREESTANDING
- ,.plan=plan_file,.execute=execute_plan,.verify=verify_plan,.release_plan=release_plan
+ ,.plan=plan_file,.execute=execute_plan,.verify=verify_plan,.recover=recover_volume,.release_plan=release_plan
 #endif
 };
 /* CP/M Plus disk label is an 11-character padded native directory
@@ -1266,6 +1294,21 @@ static int check_volume(void *volume,uint32_t flags,uint64_t *errors)
     if(rc==IFS_FS_CORRUPT)*errors=1;
     return rc;
 }
+/* Scrub all referenced data blocks as well as allocation metadata.
+ * Native CP/M has no payload checksum, so successful reads alone do
+ * not imply cryptographic integrity. */
+static int scrub_volume(void *volume,uint32_t flags,uint64_t *errors)
+{
+    Volume *v=volume;if(!v||!errors||flags)return IFS_FS_INVALID;
+    *errors=0;if(v->stale)return IFS_FS_BUSY;
+    Volume *fresh;int rc=load(v->host,&fresh);if(rc){if(rc==IFS_FS_CORRUPT)*errors=1;return rc;}
+    uint8_t block[MAX_BLOCK];
+    for(unsigned b=0;b<fresh->g.blocks;b++)if(fresh->allocated[b]){
+        rc=data_read(fresh,(uint64_t)b*fresh->g.block,block,fresh->g.block);
+        if(rc){*errors=1;break;}
+    }
+    v->host->release(v->host->context,fresh);return rc;
+}
 static const IfsFsMetadataOpsV2 metadata_ops={
  .header={2,sizeof(IfsFsMetadataOpsV2),IFS_FS_GROUP_METADATA,0,IFS_FS_META_GET_MODE|IFS_FS_META_GET_TIMES|IFS_FS_META_GET_XATTR
 #ifndef IFS_FREESTANDING
@@ -1291,13 +1334,13 @@ static const IfsFsCoreOpsV2 core={
 #endif
 };
 static const IfsFsVolumeOpsV2 volume_ops={
- .header={2,sizeof(IfsFsVolumeOpsV2),IFS_FS_GROUP_VOLUME,0,IFS_FS_VOLUME_QUERY|IFS_FS_VOLUME_CHECK|IFS_FS_VOLUME_LABEL_GET
+ .header={2,sizeof(IfsFsVolumeOpsV2),IFS_FS_GROUP_VOLUME,0,IFS_FS_VOLUME_QUERY|IFS_FS_VOLUME_CHECK|IFS_FS_VOLUME_SCRUB|IFS_FS_VOLUME_LABEL_GET
 #ifndef IFS_FREESTANDING
- |IFS_FS_VOLUME_FORMAT|IFS_FS_VOLUME_SYNC|IFS_FS_VOLUME_LABEL_SET
+ |IFS_FS_VOLUME_FORMAT|IFS_FS_VOLUME_SYNC|IFS_FS_VOLUME_LABEL_SET|IFS_FS_VOLUME_REPAIR
 #endif
- },.query=query_volume,.check=check_volume,.label=volume_label
+ },.query=query_volume,.check=check_volume,.scrub=scrub_volume,.label=volume_label
 #ifndef IFS_FREESTANDING
- ,.format=format,.sync=sync_volume,.set_label=set_volume_label
+ ,.format=format,.sync=sync_volume,.set_label=set_volume_label,.repair=recover_volume
 #endif
 };
 static const IfsFsGroupHeaderV2 *group(uint32_t id,uint32_t min,uint32_t max)
