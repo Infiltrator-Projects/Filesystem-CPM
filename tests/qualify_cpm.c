@@ -342,6 +342,8 @@ int main(int argc,char **argv)
     else if(argc==3&&!strcmp(argv[2],"--stress")){
         assert(hosted);for(unsigned i=0;i<4;i++)model_run(50000,0x8392ab17u+i*7919u,i%2?4096:512);
         puts("PASS: 200000 independent model operations");
+    }else if(argc==3&&!strcmp(argv[2],"--metrics")){
+        assert(hosted);geometry_resources();
     }else if(argc==3&&!strcmp(argv[2],"--concurrent")){
         assert(hosted);pthread_t threads[8];Worker w[8];
         for(unsigned i=0;i<8;i++){w[i]=(Worker){2000,i%2?4096:512,0x993a21u+i*31};assert(!pthread_create(&threads[i],NULL,worker,&w[i]));}

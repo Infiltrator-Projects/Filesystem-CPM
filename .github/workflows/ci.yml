@@ -28,8 +28,26 @@ jobs:
           make exchange
       - name: Extended independent model and multivolume stress
         run: make stress concurrent
+      - name: Compare the released provider using only the replacement test harness
+        run: |
+          set -euo pipefail
+          mkdir -p build/baseline
+          git fetch --no-tags origin e13e71b1f51f8b62b3a1152da51210c9780b6bc4
+          git show e13e71b1f51f8b62b3a1152da51210c9780b6bc4:native/filesystems/cpm/cpm.c > build/baseline/cpm.c
+          cc -std=c11 -Wall -Wextra -Werror -O2 -I Libraries/include -fPIC -fvisibility=hidden -shared -Wl,-z,defs -o build/baseline/CPM.so build/baseline/cpm.c
+          build/qualify_cpm ./build/baseline/CPM.so --metrics | tee build/baseline-metrics.log
+          build/qualify_cpm ./build/CPM.so --metrics | tee build/candidate-metrics.log
+          old=$(awk '/^METRIC:/{print $6}' build/baseline-metrics.log)
+          new=$(awk '/^METRIC:/{print $6}' build/candidate-metrics.log)
+          test "$new" -lt "$old"
+          build/qualify_cpm ./build/baseline/CPM.so --stress
+          build/qualify_cpm ./build/baseline/CPM.so --concurrent
       - name: Sanitizer qualification
         run: make sanitize
+      - name: Aggressive native qualification
+        run: |
+          make clean
+          make CFLAGS='-O3 -march=native -flto' check
 
   publish:
     needs: read-only
