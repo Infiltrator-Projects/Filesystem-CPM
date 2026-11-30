@@ -1,6 +1,6 @@
 # CP/M native algorithm improvements
 
-The development branch preserves the v0.4.0 native format and pinned Common V2 interface. The old qualification harness is removed; all tests in this branch are independent replacement tests.
+The replacement algorithm work preserved the v0.4.0 native format and pinned Common V2 interface and replaced the old qualification harness. The resulting [v1.0.0 runtime](https://github.com/Infiltrator-Projects/Filesystem-CPM/releases/tag/v1.0.0) is published; later source changes require their own qualification.
 
 ## Canonical inspiration
 
