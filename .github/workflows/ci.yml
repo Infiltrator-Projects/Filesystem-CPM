@@ -120,7 +120,7 @@ jobs:
           if gh release view "v$version" >/dev/null 2>&1; then
             prior=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v$version" --jq .object.sha)
             if [ "$prior" = "$GITHUB_SHA" ]; then exit 0; fi
-            test "$version" = 1.0.0 && test "$prior" = "21479c5c7f1bf066f849275142d864396210dbf0"
+            test "$version" = 1.0.0 && test "$prior" = "7672ec657286e02cd33f919607afa3dca2871934"
             gh release delete "v$version" --yes
             git push --force-with-lease="refs/tags/v$version:$prior" origin ":refs/tags/v$version"
           fi

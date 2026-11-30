@@ -216,10 +216,36 @@ static void dates_and_credentials(void)
         OK(vol->format(&h,variant,NULL,0));void *v=mount(&h);OK(core->create(v,"/03/DATED.BIN",1));
         OK(core->write(v,"/03/DATED.BIN",0,"abc",3));
         const int64_t time=INT64_C(1704067200)*1000000000;
-        IfsFsMetadataV2 md={.structure_bytes=sizeof md,.mask=IFS_FS_META_SET_TIMES,.created_ns=time,.modified_ns=time+60000000000LL};
-        if(variant==7)md.accessed_ns=time;
+        IfsFsMetadataV2 md={.structure_bytes=sizeof md,.mask=IFS_FS_METADATA_CREATED|IFS_FS_METADATA_MODIFIED,.created_ns=time,.modified_ns=time+60000000000LL};
+        if(variant==7){md.mask|=IFS_FS_METADATA_ACCESSED;md.accessed_ns=time;}
         OK(meta->set(v,"/03/DATED.BIN",&md));md.structure_bytes=sizeof md;OK(meta->get(v,"/03/DATED.BIN",&md));
-        assert(md.created_ns==time&&md.modified_ns==time+60000000000LL);
+        const uint32_t expected_mask=IFS_FS_METADATA_MODE|IFS_FS_METADATA_ATTRIBUTES|
+            IFS_FS_METADATA_CREATED|IFS_FS_METADATA_MODIFIED|(variant==7?IFS_FS_METADATA_ACCESSED:0u);
+        assert(md.mask==expected_mask&&md.created_ns==time&&md.modified_ns==time+60000000000LL);
+        /* Independent field masks: changing mtime must preserve creation,
+         * access and attributes; changing mode must preserve other flags. */
+        IfsFsMetadataV2 change={.structure_bytes=sizeof change,.mask=IFS_FS_METADATA_MODIFIED,
+            .modified_ns=time+120000000000LL};
+        OK(meta->set(v,"/03/DATED.BIN",&change));md.structure_bytes=sizeof md;
+        OK(meta->get(v,"/03/DATED.BIN",&md));
+        assert(md.mask==expected_mask&&md.created_ns==time&&md.modified_ns==time+120000000000LL);
+        if(variant==7)assert(md.accessed_ns==time);
+        change.mask=IFS_FS_METADATA_ATTRIBUTES;change.attributes=512u|1u;
+        OK(meta->set(v,"/03/DATED.BIN",&change));
+        change.mask=IFS_FS_METADATA_MODE;change.mode=0100444u;
+        OK(meta->set(v,"/03/DATED.BIN",&change));md.structure_bytes=sizeof md;
+        OK(meta->get(v,"/03/DATED.BIN",&md));
+        assert(md.mode==0100444u&&md.attributes==(512u|256u|1u)&&md.created_ns==time);
+        unsigned before=m.writes;
+        assert(core->write(v,"/03/DATED.BIN",0,"X",1)==IFS_FS_ACCESS);
+        change.mask=IFS_FS_METADATA_OWNER;change.owner=1;
+        assert(meta->set(v,"/03/DATED.BIN",&change)==IFS_FS_UNSUPPORTED);
+        if(variant==8){change.mask=IFS_FS_METADATA_ACCESSED;change.accessed_ns=0;
+            assert(meta->set(v,"/03/DATED.BIN",&change)==IFS_FS_UNSUPPORTED);}
+        assert(m.writes==before);
+        change.mask=IFS_FS_METADATA_MODE;change.mode=0100666u;
+        OK(meta->set(v,"/03/DATED.BIN",&change));md.structure_bytes=sizeof md;
+        OK(meta->get(v,"/03/DATED.BIN",&md));assert(md.attributes==(512u|1u)&&md.mode==0100666u);
         if(variant==8){
             m.secret="ABACUS";uint8_t mode=0xe0;OK(meta->set_xattr(v,"/03/DATED.BIN","cpm.password",&mode,1,0));
             uint32_t bytes=0;mode=0;OK(meta->get_xattr(v,"/03/DATED.BIN","cpm.password",&mode,1,&bytes));assert(mode==0xe0&&bytes==1);

@@ -32,6 +32,8 @@ Consider a simple CP/M 2.2 profile with 1 KiB blocks, 8-bit pointers, EXM=0, 26 
 
 ## Reading, sparse records and metadata
 
+Common V2 metadata reports individual `IFS_FS_METADATA_*` fields, not metadata capability bits. CP/M maps the native read-only bit to 0444 or 0666 regular-file modes and exposes native attributes without introducing POSIX ownership. DateStamper exposes creation/access/modification separately; Plus exposes its selected creation-or-access field and modification. Selective updates preserve all unspecified native fields. Password flags are read-only in the attribute interface and are changed solely through the scoped `cpm.password` property.
+
 Group live entries by user area and canonical masked name, order by physical extent ordinal, reject conflicting duplicates and impossible record counts, and map each logical allocation block to its pointer. A zero allocation pointer represents unallocated storage, not data block zero. CP/M random-record access can have holes; preserve the original missing-record semantics instead of silently treating them as allocated zero data. File size is derived from the highest valid extent and its record count; CP/M Plus can supply last-record byte information, depending on revision. A text EOF marker such as 0x1A is a convention, not a universal binary length delimiter. Preserve unknown attribute flags and metadata record types.
 
 ## Allocation, directory capacity and writes

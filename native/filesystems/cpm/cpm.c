@@ -663,9 +663,10 @@ static int get_metadata(void *volume,const char *path,IfsFsMetadataV2 *m)
     Volume *v=volume;unsigned u;File *f;
     if(!m||m->structure_bytes<sizeof(*m))return IFS_FS_INVALID;
     int rc=resolve(v,path,&u,&f);if(rc)return rc;
-    *m=(IfsFsMetadataV2){.structure_bytes=sizeof(*m),.mask=IFS_FS_META_GET_MODE,
+    *m=(IfsFsMetadataV2){.structure_bytes=sizeof(*m),.mask=IFS_FS_METADATA_MODE,
         .mode=f?0100666u:0040555u};
     if(!f)return IFS_FS_OK;
+    m->mask|=IFS_FS_METADATA_ATTRIBUTES;
     m->attributes=attributes(v,f);if(m->attributes&256u)m->mode&=~0222u;
     unsigned first=v->g.slots,lowest=MAX_EXTENTS;
     for(unsigned slot=f->first_slot;slot;slot=v->next_slot[slot-1u]){
@@ -675,14 +676,15 @@ static int get_metadata(void *volume,const char *path,IfsFsMetadataV2 *m)
         const uint8_t *d=v->ds+first*16u;
         rc=ds_time(d,&m->created_ns);if(!rc)rc=ds_time(d+5,&m->accessed_ns);if(!rc)rc=ds_time(d+10,&m->modified_ns);
         if(rc)return rc;
-        m->mask|=IFS_FS_META_GET_TIMES;return IFS_FS_OK;
+        m->mask|=IFS_FS_METADATA_CREATED|IFS_FS_METADATA_ACCESSED|IFS_FS_METADATA_MODIFIED;return IFS_FS_OK;
     }
     const uint8_t *p=first<v->g.slots?stamp(v,first):NULL;
     if(p){
         int64_t ca,modified;rc=stamp_time(p,&ca);if(!rc)rc=stamp_time(p+4,&modified);if(rc)return rc;
         int creation=!v->label_slot||(v->dir[(v->label_slot-1u)*32u+12]&16u);
         if(creation)m->created_ns=ca;else m->accessed_ns=ca;
-        m->modified_ns=modified;m->mask|=IFS_FS_META_GET_TIMES;
+        m->modified_ns=modified;m->mask|=IFS_FS_METADATA_MODIFIED|
+            (creation?IFS_FS_METADATA_CREATED:IFS_FS_METADATA_ACCESSED);
     }
     return IFS_FS_OK;
 }
@@ -1006,36 +1008,54 @@ static int update_stamp(Volume *v,uint8_t *dir,unsigned slot,const uint8_t *old,
 static int set_metadata(void *volume,const char *path,const IfsFsMetadataV2 *m)
 {
     Volume *v=volume;int rc=writable(v);if(rc)return rc;
+    const uint32_t time_fields=IFS_FS_METADATA_CREATED|IFS_FS_METADATA_ACCESSED|IFS_FS_METADATA_MODIFIED;
+    const uint32_t supported=IFS_FS_METADATA_MODE|IFS_FS_METADATA_ATTRIBUTES|time_fields;
     if(!m||m->structure_bytes<sizeof(*m)||!m->mask||
-       (m->mask&~(IFS_FS_META_SET_MODE|IFS_FS_META_SET_TIMES)))return IFS_FS_INVALID;
+       (m->mask&~IFS_FS_METADATA_ALL))return IFS_FS_INVALID;
+    if(m->mask&~supported)return IFS_FS_UNSUPPORTED;
     unsigned u;File *f;rc=resolve(v,path,&u,&f);if(rc)return rc;if(!f)return IFS_FS_UNSUPPORTED;
     rc=authorize(v,f,0x40u);if(rc)return rc;
-    if((m->mask&IFS_FS_META_SET_MODE)&&((m->mode&0170000u)!=0100000u||m->owner||m->group))return IFS_FS_UNSUPPORTED;
-    if(m->mask&IFS_FS_META_SET_TIMES){
-        if((!v->dated&&!v->ds_owner)||m->changed_ns)return IFS_FS_UNSUPPORTED;
-        int creation=!v->label_slot||(v->dir[(v->label_slot-1u)*32u+12]&16u);
-        if(!v->ds_owner&&((creation&&m->accessed_ns)||(!creation&&m->created_ns)))return IFS_FS_UNSUPPORTED;
+    /* CP/M has one native read-only flag, not individual POSIX permissions. */
+    if((m->mask&IFS_FS_METADATA_MODE)&&m->mode!=0100666u&&m->mode!=0100444u)
+        return IFS_FS_UNSUPPORTED;
+    if(m->mask&IFS_FS_METADATA_ATTRIBUTES){
+        /* The password mode is exposed for inspection, never changed by
+         * attribute assignment. Credentials use the native scoped property. */
+        const uint32_t mutable=0x70fu,protection=0x3800u;
+        if(m->attributes&~(mutable|protection))return IFS_FS_UNSUPPORTED;
+        if((m->attributes&protection)!=(attributes(v,f)&protection))return IFS_FS_UNSUPPORTED;
+        if((m->mask&IFS_FS_METADATA_MODE)&&
+           (!!(m->attributes&256u)!=(m->mode==0100444u)))return IFS_FS_INVALID;
+    }
+    const int creation=!v->label_slot||(v->dir[(v->label_slot-1u)*32u+12]&16u);
+    if(m->mask&time_fields){
+        if(!v->dated&&!v->ds_owner)return IFS_FS_UNSUPPORTED;
+        if(!v->ds_owner&&(m->mask&(creation?IFS_FS_METADATA_ACCESSED:IFS_FS_METADATA_CREATED)))
+            return IFS_FS_UNSUPPORTED;
     }
     if(v->ds_owner==(unsigned)(f-v->files)+1u)return IFS_FS_ACCESS;
     uint8_t dir[dir_bytes(&v->g)],dates[date_bytes(&v->g)];copy(dir,v->dir,sizeof(dir));
     if(v->ds_owner)copy(dates,v->ds,v->ds_bytes);
     for(unsigned link=f->first_slot;link;link=v->next_slot[link-1u]){unsigned i=link-1u;
         uint8_t *d=dir+i*32u;
-        if(m->mask&IFS_FS_META_SET_MODE){
+        if(m->mask&IFS_FS_METADATA_MODE){
             if(m->mode&0222u)d[9]&=127u;else d[9]|=128u;
-            for(unsigned j=0;j<4;j++)d[1+j]=(d[1+j]&127u)|((m->attributes&(1u<<j))?128u:0);
-            for(unsigned j=1;j<3;j++)d[9+j]=(d[9+j]&127u)|((m->attributes&(1u<<(8+j)))?128u:0);
         }
-        if((m->mask&IFS_FS_META_SET_TIMES)&&v->ds_owner){
+        if(m->mask&IFS_FS_METADATA_ATTRIBUTES){
+            for(unsigned j=0;j<4;j++)d[1+j]=(d[1+j]&127u)|((m->attributes&(1u<<j))?128u:0);
+            for(unsigned j=0;j<3;j++)d[9+j]=(d[9+j]&127u)|((m->attributes&(1u<<(8+j)))?128u:0);
+        }
+        if((m->mask&time_fields)&&v->ds_owner){
             uint8_t *p=dates+i*16u;
-            rc=encode_ds_time(m->created_ns,p);if(!rc)rc=encode_ds_time(m->accessed_ns,p+5);if(!rc)rc=encode_ds_time(m->modified_ns,p+10);
-            if(rc)return rc;
-        }else if(m->mask&IFS_FS_META_SET_TIMES){
+            if(m->mask&IFS_FS_METADATA_CREATED){rc=encode_ds_time(m->created_ns,p);if(rc)return rc;}
+            if(m->mask&IFS_FS_METADATA_ACCESSED){rc=encode_ds_time(m->accessed_ns,p+5);if(rc)return rc;}
+            if(m->mask&IFS_FS_METADATA_MODIFIED){rc=encode_ds_time(m->modified_ns,p+10);if(rc)return rc;}
+        }else if(m->mask&time_fields){
             uint8_t *p=mutable_stamp(v,dir,i);if(!p)return IFS_FS_UNSUPPORTED;
-            int creation=!v->label_slot||(v->dir[(v->label_slot-1u)*32u+12]&16u);
-            rc=encode_time(creation?m->created_ns:m->accessed_ns,p);
-            if(!rc)rc=encode_time(m->modified_ns,p+4);
-            if(rc)return rc;
+            if(m->mask&(creation?IFS_FS_METADATA_CREATED:IFS_FS_METADATA_ACCESSED)){
+                rc=encode_time(creation?m->created_ns:m->accessed_ns,p);if(rc)return rc;
+            }
+            if(m->mask&IFS_FS_METADATA_MODIFIED){rc=encode_time(m->modified_ns,p+4);if(rc)return rc;}
         }
     }
     return publish_dates(v,dir,v->ds_owner?dates:NULL,0);
