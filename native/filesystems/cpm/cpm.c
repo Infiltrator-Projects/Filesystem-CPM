@@ -319,7 +319,10 @@ static unsigned user_count(const Geometry *g){return g->os==CPM3||g->os==ISX?16u
 static unsigned record_extent(const uint8_t *d){return (d[12]&31u)|((d[14]&63u)<<5);}
 static uint32_t record_size(Volume *v,const uint8_t *d)
 {
-    uint32_t tail=d[15]?((uint32_t)d[15]-1u)*128u+(v->g.os==ISX?128u-d[13]:(d[13]?d[13]:128u)):0u;
+    /* Digital Research CP/M 2.2 has record counts only; S1 is reserved.
+     * Ignore byte-count extensions on imported 2.2 media. */
+    uint32_t tail=v->g.os==CPM22?(uint32_t)d[15]*128u:
+        d[15]?((uint32_t)d[15]-1u)*128u+(v->g.os==ISX?128u-d[13]:(d[13]?d[13]:128u)):0u;
     return (record_extent(d)%v->g.factor)*LOGICAL_EXTENT+tail;
 }
 static unsigned pointer(Volume *v,const uint8_t *d,unsigned i)
@@ -1098,7 +1101,7 @@ static void set_extent(Volume *v,uint8_t *d,unsigned group,uint32_t size)
     if(size)e+=(size-1u)/LOGICAL_EXTENT;
     unsigned tail=size?((size-1u)%LOGICAL_EXTENT)+1u:0;
     d[12]=(uint8_t)(e&31u);d[14]=(uint8_t)(e>>5);
-    d[13]=(uint8_t)(v->g.os==ISX?(128u-tail%128u)%128u:tail%128u);d[15]=(uint8_t)((tail+127u)/128u);
+    d[13]=(uint8_t)(v->g.os==CPM22?0u:v->g.os==ISX?(128u-tail%128u)%128u:tail%128u);d[15]=(uint8_t)((tail+127u)/128u);
 }
 /* Allocate close to the preceding logical block, preferring its successor.
  * If none exists, start at the first data block. Search both sides with
@@ -1126,6 +1129,8 @@ static int change(Volume *v,const char *path,uint64_t offset,const void *src,uin
     uint64_t maximum=(uint64_t)v->g.max_extents*LOGICAL_EXTENT;
     if((bytes&&!src)||offset>maximum||bytes>maximum-offset)return IFS_FS_INVALID;
     uint32_t old=f->size,end=(uint32_t)offset+bytes,size=trunc?(uint32_t)offset:(end>old?end:old);
+    /* The original CP/M 2.2 BDOS exposes only complete 128-byte records. */
+    if(v->g.os==CPM22)size=(size+127u)&~127u;
     if((trunc&&old==size)||(!trunc&&!bytes))return IFS_FS_OK;
     const unsigned block=v->g.block,pointers=v->g.pointers;
     unsigned blocks=(size+block-1)/block,groups=size?(size+v->g.extent-1)/v->g.extent:1;
@@ -1149,7 +1154,9 @@ static int change(Volume *v,const char *path,uint64_t offset,const void *src,uin
     unsigned needed=0;
     for(unsigned i=0;i<blocks;i++){
         uint32_t lo=i*block,hi=lo+block;
-        if(!trunc&&offset<hi&&end>lo&&!file_block(v,f,i))needed++;
+        /* Fill gaps in new logical files: the original BDOS stops at holes. */
+        (void)lo;(void)hi;
+        if(!file_block(v,f,i))needed++;
     }
     unsigned free_count=v->g.blocks-v->used;
     if(needed>free_count){rc=IFS_FS_NO_SPACE;goto done;}
@@ -1157,7 +1164,7 @@ static int change(Volume *v,const char *path,uint64_t offset,const void *src,uin
     for(unsigned i=0;i<blocks;i++){
         uint32_t lo=i*block,hi=lo+block;
         unsigned b=file_block(v,f,i);
-        int touched=!trunc&&offset<hi&&end>lo;
+        int touched=(!trunc&&offset<hi&&end>lo)||!b;
         int clear_tail=(size>old&&old>lo&&old<hi&&b)||(size<old&&size>lo&&size<hi&&b);
         if(touched||clear_tail){
             if(b&&!cow_budget){next[i]=(uint16_t)b;staged[i]=2;previous_block=b;continue;}
@@ -1168,8 +1175,8 @@ static int change(Volume *v,const char *path,uint64_t offset,const void *src,uin
         } else if(lo>=old)b=0;
         next[i]=(uint16_t)b;if(b)previous_block=b;
     }
-    /* Missing physical extents are genuine sparse ranges. Allocate a
-     * directory record only for a populated group or the logical EOF. */
+    /* New writes materialize zero-filled gaps as native allocated blocks.
+     * Imported native sparse extents remain readable through the API. */
     for(unsigned e=0;e<groups;e++){
         unsigned first=e*pointers,stop=first+pointers;if(stop>blocks)stop=blocks;
         int present=e+1==groups;

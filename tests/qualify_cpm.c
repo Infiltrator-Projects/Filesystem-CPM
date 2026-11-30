@@ -194,6 +194,21 @@ static void reader(void)
 }
 static const char raw22[]="diskdef test\nseclen 512\ntracks 40\nsectrk 9\nblocksize 1024\nmaxdir 64\nskew 0\nboottrk 1\nos 2.2\nend\n";
 static const char rawplus[]="diskdef test\nseclen 512\ntracks 40\nsectrk 9\nblocksize 1024\nmaxdir 64\nskew 0\nboottrk 1\nos 3\nend\n";
+static void original_cpm22_records(void)
+{
+    Medium m=media(SMALL,512,raw22);IfsFsHostRuntimeV2 h=runtime(&m,0);
+    OK(vol->format(&h,4,NULL,0));void *v=mount(&h);
+    uint8_t expected[2176]={0};expected[0]='A';expected[2100]='Z';
+    OK(core->create(v,"/03/NATIVE.BIN",1));OK(core->write(v,"/03/NATIVE.BIN",0,"A",1));
+    payload(v,"/03/NATIVE.BIN",expected,128);
+    OK(core->write(v,"/03/NATIVE.BIN",2100,"Z",1));
+    payload(v,"/03/NATIVE.BIN",expected,sizeof expected);
+    OK(core->unmount(v));v=mount(&h);payload(v,"/03/NATIVE.BIN",expected,sizeof expected);
+    const uint8_t *d=m.bytes+4608;
+    assert(d[0]==3 && d[13]==0 && d[15]==17 && d[16] && d[17] && d[18]);
+    integrity(v);close_media(&m,v);
+    puts("PASS: original CP/M 2.2 reserved S1, complete records, no sequential-read holes");
+}
 static void dates_and_credentials(void)
 {
     for(unsigned variant=7;variant<=8;variant++){
@@ -213,7 +228,7 @@ static void dates_and_credentials(void)
             mode=0;OK(meta->set_xattr(v,"/03/DATED.BIN","cpm.password",&mode,1,0));
         }
         OK(core->rename(v,"/03/DATED.BIN","/04/MOVED.BIN"));OK(core->unmount(v));v=mount(&h);
-        payload(v,"/04/MOVED.BIN",(const uint8_t*)"abc",3);md.structure_bytes=sizeof md;OK(meta->get(v,"/04/MOVED.BIN",&md));assert(md.created_ns==time);
+        if(variant==7){uint8_t record[128]={0};memcpy(record,"abc",3);payload(v,"/04/MOVED.BIN",record,128);}else payload(v,"/04/MOVED.BIN",(const uint8_t*)"abc",3);md.structure_bytes=sizeof md;OK(meta->get(v,"/04/MOVED.BIN",&md));assert(md.created_ns==time);
         integrity(v);close_media(&m,v);
     }
     puts("PASS: native Plus and DateStamper time records, scoped password enforcement, rename/remount");
@@ -227,7 +242,7 @@ static void sparse_and_capacity(void)
     OK(core->write(v,"/02/SPARSE.BIN",51000,expected+51000,1003));payload(v,"/02/SPARSE.BIN",expected,sizeof expected);
     IfsFsExtentV2 ex[16];uint32_t n=0;OK(defrag->map(v,"/02/SPARSE.BIN",0,ex,16,&n));unsigned holes=0;uint64_t off=0;
     for(unsigned i=0;i<n;i++){assert(ex[i].logical_offset==off);off+=ex[i].length;holes+=!!(ex[i].flags&IFS_FS_EXTENT_HOLE);}
-    assert(holes&&off==sizeof expected);
+    assert(!holes&&off==sizeof expected); /* original BDOS can read every record sequentially */
     void *plan=NULL;uint64_t moved=0;OK(defrag->plan(v,"/",0,&plan));OK(defrag->execute(v,plan,&moved));OK(defrag->verify(v,plan));defrag->release_plan(v,plan);
     payload(v,"/02/SPARSE.BIN",expected,sizeof expected);
     char label[20];OK(vol->label(v,label,sizeof label,&n));assert(!strcmp(label,"QUALIFY"));
@@ -237,7 +252,7 @@ static void sparse_and_capacity(void)
     for(unsigned i=0;i<64;i++){char p[24];snprintf(p,sizeof p,"/00/N%03u",i);OK(core->create(v,p,1));}
     assert(core->create(v,"/00/OVER",1)==IFS_FS_NO_SPACE);
     OK(core->remove(v,"/00/N003"));OK(core->create(v,"/00/REUSE",1));raw_oracle(&m,v);close_media(&m,v);
-    puts("PASS: wide allocation pointers, sparse mapping and whole-volume defrag, labels and directory exhaustion");
+    puts("PASS: wide allocation pointers, zero-filled native gap allocation and whole-volume defrag, labels and directory exhaustion");
 }
 static void faults(void)
 {
@@ -296,8 +311,9 @@ static void geometry_resources(void)
      * Sentinels protect unrelated regions before and after the filesystem. */
     m=media(278528,4096,skew);memset(m.bytes,0xa6,m.size);h=runtime(&m,0);
     OK(vol->format(&h,4,NULL,0));v=mount(&h);
-    OK(core->create(v,"/31/SKEW.BIN",1));OK(core->write(v,"/31/SKEW.BIN",0,b,sizeof b));
-    OK(core->unmount(v));v=mount(&h);payload(v,"/31/SKEW.BIN",b,sizeof b);integrity(v);
+    uint8_t aligned[4096]={0};memcpy(aligned,b,sizeof b);
+    OK(core->create(v,"/31/SKEW.BIN",1));OK(core->write(v,"/31/SKEW.BIN",0,aligned,sizeof aligned));
+    OK(core->unmount(v));v=mount(&h);payload(v,"/31/SKEW.BIN",aligned,sizeof aligned);integrity(v);
     for(unsigned i=0;i<4096+2*26*128;i++)assert(m.bytes[i]==0xa6);
     for(unsigned i=4096+80*26*128;i<m.size;i++)assert(m.bytes[i]==0xa6);
     close_media(&m,v);
@@ -460,7 +476,7 @@ int main(int argc,char **argv)
         for(unsigned i=0;i<8;i++)assert(!pthread_join(threads[i],NULL));
         puts("PASS: eight concurrent independent mounts, 16000 operations");
     }else{
-        assert(argc==2);reader();if(hosted){model_run(1000,1234567,512);model_run(1000,0x221193u,4096);dates_and_credentials();sparse_and_capacity();faults();full_disk();geometry_resources();locality_and_diagnostics();directory_intelligence();publication_verification();}
+        assert(argc==2);reader();if(hosted){model_run(1000,1234567,512);model_run(1000,0x221193u,4096);original_cpm22_records();dates_and_credentials();sparse_and_capacity();faults();full_disk();geometry_resources();locality_and_diagnostics();directory_intelligence();publication_verification();}
         puts("PASS: independent native CP/M qualification");
     }
     assert(!dlclose(lib));return 0;

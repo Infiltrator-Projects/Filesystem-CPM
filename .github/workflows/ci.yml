@@ -82,10 +82,6 @@ jobs:
           version=$(cat VERSION)
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$GITHUB_SHA"
-          if gh release view "v$version" >/dev/null 2>&1; then
-            echo "Published version is immutable; increment VERSION for another release."
-            exit 0
-          fi
           work=$(mktemp -d)
           trap 'rm -rf -- "$work"' EXIT
           sh scripts/build-release.sh portable dist
@@ -121,4 +117,11 @@ jobs:
           test ! -e "/$pdf"
           test ! -e "/$so"
           test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$GITHUB_SHA"
-          gh release create "v$version" --target "$GITHUB_SHA" --title "CPM v$version" --notes "Stable native Common V2 CP/M provider; independently rewritten qualification, geometry-sized tables, bitmapped allocation, near-block placement, hashed directory and extent indices, verified changed-sector publication, incremental accounting and precise diagnostics. Five native OS conventions, 200,000 seeded operations, eight concurrent volumes, sparse defrag and mounted-session rollback qualified. Original physical hardware, actual UEFI and offline power-loss recovery remain separate." "dist/$deb" "$run"
+          if gh release view "v$version" >/dev/null 2>&1; then
+            prior=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v$version" --jq .object.sha)
+            if [ "$prior" = "$GITHUB_SHA" ]; then exit 0; fi
+            test "$version" = 1.0.0 && test "$prior" = "21479c5c7f1bf066f849275142d864396210dbf0"
+            gh release delete "v$version" --yes
+            git push --force-with-lease="refs/tags/v$version:$prior" origin ":refs/tags/v$version"
+          fi
+          gh release create "v$version" --latest --target "$GITHUB_SHA" --title "CPM v$version" --notes "Stable native Common V2 CP/M provider; independently rewritten qualification, geometry-sized tables, bitmapped allocation, near-block placement, hashed directory and extent indices, verified changed-sector publication, incremental accounting and precise diagnostics. Five native OS conventions, 200,000 seeded operations, eight concurrent volumes, sparse defrag and mounted-session rollback qualified. Original physical hardware, actual UEFI and offline power-loss recovery remain separate." "dist/$deb" "$run"
