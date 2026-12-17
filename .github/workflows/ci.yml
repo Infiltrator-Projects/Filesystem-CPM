@@ -10,13 +10,6 @@ jobs:
   read-only:
     runs-on: [self-hosted, Linux, X64, linux-native]
     steps:
-      - name: Prepare isolated Ubuntu build environment
-        shell: bash
-        run: |
-          set -euo pipefail
-          export DEBIAN_FRONTEND=noninteractive
-          apt-get update
-          apt-get install -y ca-certificates sudo git curl jq gh unzip zip xz-utils build-essential
       - uses: actions/checkout@v4
       - uses: actions/checkout@v4
         with:
@@ -30,8 +23,10 @@ jobs:
           make check
       - name: Verify installed manual and preview
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends poppler-utils
+          for p in poppler-utils; do
+            status=$(dpkg-query -W -f='${Status}' "$p" 2>/dev/null || true)
+            [[ "$status" == 'install ok installed' ]] || { echo "::error::Missing native prerequisite $p"; exit 1; }
+          done
           cmp docs/CPM.pdf preview/Filesystem-CPM.pdf
           pdfinfo docs/CPM.pdf | grep -E '^Pages:[[:space:]]+15$'
           pdftotext docs/CPM.pdf build/manual.txt
@@ -41,8 +36,10 @@ jobs:
           test -s build/manual-15.png
       - name: Independent five-convention media exchange
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends cpmtools
+          for p in cpmtools; do
+            status=$(dpkg-query -W -f='${Status}' "$p" 2>/dev/null || true)
+            [[ "$status" == 'install ok installed' ]] || { echo "::error::Missing native prerequisite $p"; exit 1; }
+          done
           make exchange
       - name: Extended independent model and multivolume stress
         run: make stress concurrent
@@ -67,11 +64,6 @@ jobs:
           make clean
           make CFLAGS='-O3 -march=native -flto' check
 
-    container:
-      image: ubuntu:24.04
-    defaults:
-      run:
-        shell: bash
   publish:
     needs: read-only
     if: github.ref == 'refs/heads/main'
@@ -79,13 +71,6 @@ jobs:
     permissions:
       contents: write
     steps:
-      - name: Prepare isolated Ubuntu build environment
-        shell: bash
-        run: |
-          set -euo pipefail
-          export DEBIAN_FRONTEND=noninteractive
-          apt-get update
-          apt-get install -y ca-certificates sudo git curl jq gh unzip zip xz-utils build-essential
       - uses: actions/checkout@v4
       - uses: actions/checkout@v4
         with:
@@ -127,14 +112,20 @@ jobs:
             cmp "docs/CPM.pdf" "$work/extract/$pdf"
             test "$(nm -D --defined-only "$work/extract/$so" | awk '{print $3}')" = infiltrator_filesystem_api_v2
           done
-          test ! -e "/$pdf"
-          test ! -e "/$so"
-          sudo dpkg -i "$work/native/$deb"
-          cmp "docs/CPM.pdf" "/$pdf"
-          cmp "$work/extract/$so" "/$so"
-          sudo dpkg --purge infiltrator-filesystem-cpm
-          test ! -e "/$pdf"
-          test ! -e "/$so"
+          package_root="$work/test-root"
+          mkdir -p "$package_root" "$work/control"
+          dpkg-deb -e "$work/native/$deb" "$work/control"
+          for hook in preinst postinst prerm postrm triggers; do test ! -e "$work/control/$hook"; done
+          deps=$(dpkg-deb -f "$work/native/$deb" Depends)
+          if [[ -n "$deps" ]]; then dpkg-checkbuilddeps -d "$deps" /dev/null; fi
+          test ! -e "$package_root/$pdf"
+          test ! -e "$package_root/$so"
+          dpkg --force-not-root --force-depends --log="$work/dpkg.log" --root "$package_root" --install "$work/native/$deb"
+          cmp "docs/CPM.pdf" "$package_root/$pdf"
+          cmp "$work/extract/$so" "$package_root/$so"
+          dpkg --force-not-root --log="$work/dpkg.log" --root "$package_root" --purge infiltrator-filesystem-cpm
+          test ! -e "$package_root/$pdf"
+          test ! -e "$package_root/$so"
           test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$GITHUB_SHA"
           if gh release view "v$version" >/dev/null 2>&1; then
             prior=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v$version" --jq .object.sha)
@@ -144,8 +135,3 @@ jobs:
             git push --force-with-lease="refs/tags/v$version:$prior" origin ":refs/tags/v$version"
           fi
           gh release create "v$version" --latest --target "$GITHUB_SHA" --title "CPM v$version" --notes "Stable native Common V2 CP/M provider; independently rewritten qualification, geometry-sized tables, bitmapped allocation, near-block placement, hashed directory and extent indices, verified changed-sector publication, incremental accounting and precise diagnostics. Five native OS conventions, 200,000 seeded operations, eight concurrent volumes, sparse defrag and mounted-session rollback qualified. Original physical hardware, actual UEFI and offline power-loss recovery remain separate." "dist/$deb" "$run"
-    container:
-      image: ubuntu:24.04
-    defaults:
-      run:
-        shell: bash
