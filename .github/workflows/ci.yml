@@ -36,10 +36,17 @@ jobs:
           test -s build/manual-15.png
       - name: Independent five-convention media exchange
         run: |
-          for p in cpmtools; do
-            status=$(dpkg-query -W -f='${Status}' "$p" 2>/dev/null || true)
-            [[ "$status" == 'install ok installed' ]] || { echo "::error::Missing native prerequisite $p"; exit 1; }
-          done
+          set -euo pipefail
+          if ! command -v cpmcp >/dev/null || ! command -v mkfs.cpm >/dev/null; then
+            staging=$(mktemp -d "$RUNNER_TEMP/cpmtools.XXXXXXXX")
+            trap 'rm -rf -- "$staging"' EXIT
+            (cd "$staging" && apt-get download cpmtools libdsk4)
+            for deb in "$staging"/*.deb; do dpkg-deb -x "$deb" "$staging"; done
+            export PATH="$staging/usr/bin:$PATH"
+            export LD_LIBRARY_PATH="$staging/usr/lib/$(dpkg-architecture -qDEB_HOST_MULTIARCH):$staging/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          fi
+          command -v cpmcp
+          command -v mkfs.cpm
           make exchange
       - name: Extended independent model and multivolume stress
         run: make stress concurrent
