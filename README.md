@@ -38,3 +38,9 @@ On the PCW180 fixture the largest mount allocation fell from 1,082,528 to 10,134
 One-bit allocation, near-block placement, exact-key hashed names and extent groups, per-file slot chains, changed-sector publication and incremental stable-extent accounting preserve native disk compatibility. Namespace topology changes rebuild the validated in-memory index; explicit CHECK independently reads and compares real media. No private on-disk journal is introduced.
 
 Qualification boundary: original physical CP/M hardware, actual UEFI execution, power-loss rollback after loss of the mounted session, consumer configuration/credential integration and container decoding are separate or out of scope. Overlapping operations on one volume require caller serialization. Local Latitude qualification is not yet recorded.
+
+## Native split-extent relocation recovery in 1.0.4
+
+On linear PCW180 and PCW720 images, the driver verifies the entire staged payload before publishing any allocation pointer. A dense two-record move spanning distinct native directory sectors can commit its first record separately. At either boundary all live pointers still refer to readable data.
+
+Only explicit `DEFRAG.RECOVER` can complete a displaced second extent. It requires a contiguous first extent, a unique candidate and an unowned continuation matching the complete current tail with zero-padded slack. CP/M records carry no transaction identifier. A stale identical staged copy can be indistinguishable from interrupted work. Recovery therefore leaves uniform fill, protected or sparse files, DateStamper volumes and ambiguous candidates untouched. Mount and ordinary repair never search for staged moves. General journal replay, torn directory sectors and original hardware qualification remain outside this test scope.

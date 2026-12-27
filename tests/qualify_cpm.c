@@ -435,7 +435,7 @@ static void directory_intelligence(void)
  * its barrier, then require the original payload and directory on repair. */
 /* Snapshot the second durable barrier of a move between native directory
  * sectors. Restart with no plan or rollback memory. A single bad staged
- * byte, or constant fill prohibits publication. */
+ * byte, constant fill or multiple complete candidates prohibit publication. */
 static void restart_extent_move(void)
 {
     Medium m=media(SMALL,512,NULL);IfsFsHostRuntimeV2 h=runtime(&m,0);
@@ -465,6 +465,18 @@ static void restart_extent_move(void)
     memcpy(m.bytes,checkpoint,SMALL);
     memset(m.bytes+dest,0,8192);memset(m.bytes+4608+tail*1024,0,8192);
     v=mount(&h);OK(defrag->recover(v,0,&fixed));assert(!fixed&&m.writes==writes);
+    OK(core->unmount(v));memcpy(m.bytes,checkpoint,SMALL);
+    /* A second independent continuation also matches. Recovery may not
+     * guess which of the two moves was interrupted. */
+    assert(head+24<100);
+    unsigned char *extra=m.bytes+4608+32*32;
+    memcpy(extra,checkpoint+4608,32);memcpy(extra+512,checkpoint+4608+512,32);
+    memcpy(extra+1,"SECOND  BIN",11);memcpy(extra+513,"SECOND  BIN",11);
+    for(unsigned i=0;i<16;i++)extra[16+i]=(unsigned char)(100+i);
+    for(unsigned i=0;i<8;i++)extra[528+i]=(unsigned char)(124+i);
+    memcpy(m.bytes+4608+100*1024,data,sizeof(data));
+    memcpy(m.bytes+4608+124*1024,data+16384,8192);
+    v=mount(&h);assert(defrag->recover(v,0,&fixed)==IFS_FS_BUSY&&!fixed&&m.writes==writes);
     OK(core->unmount(v));memcpy(m.bytes,checkpoint,SMALL);
     v=mount(&h);OK(vol->repair(v,0,&fixed));assert(!fixed&&m.writes==writes);
     OK(defrag->recover(v,0,&fixed));assert(fixed==1&&m.writes==writes+1);
