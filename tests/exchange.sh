@@ -7,7 +7,7 @@ mkdir -p build/exchange
 cd build/exchange
 q=../qualify_cpm
 lib=../CPM.so
-firmware=../freestanding/CPM.so
+reader=../CPM.so
 # fsck.cpm can report errors even when its exit status is zero.
 check_media() {
     if ! fsck.cpm -n -f independent "$1" > fsck.log 2>&1; then
@@ -47,7 +47,7 @@ EOF
     cpmcp -f independent "native-$os.img" 3:first.bin extracted.bin
     cmp "$one" extracted.bin
     cpmcp -f independent "native-$os.img" "$two" 4:second.bin
-    "$q" "$firmware" --image get 184320 diskdefs "native-$os.img" /04/SECOND.BIN extracted.bin
+    "$q" "$reader" --image get 184320 diskdefs "native-$os.img" /04/SECOND.BIN extracted.bin
     cmp "$two" extracted.bin
     rm -f "foreign-$os.img"
     case "$os" in
@@ -84,7 +84,7 @@ check_media skew.img
 cpmcp -f independent skew.img 7:skew.bin extracted.bin
 cmp record-one.bin extracted.bin
 cpmcp -f independent skew.img record-two.bin 2:second.bin
-"$q" "$firmware" --image get 270336 diskdefs skew.img /02/SECOND.BIN extracted.bin
+"$q" "$reader" --image get 270336 diskdefs skew.img /02/SECOND.BIN extracted.bin
 cmp record-two.bin extracted.bin
 echo "PASS: independent skew and nonzero offset exchange"
 rm -f diskdefs
