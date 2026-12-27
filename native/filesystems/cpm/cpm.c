@@ -1388,9 +1388,16 @@ static int plan_one(void *volume,const char *path,uint32_t policy,void **out,con
     const unsigned gap=policy?(count+9u)/10u:0;
     if(gap&&!growth_free(v,busy?busy:v->allocated,start+count,gap))fragmented=1;
     if(fragmented){
-        unsigned run=0;start=0;
-        for(unsigned i=v->g.dir_blocks;i<v->g.blocks;i++){
-            if(bit(busy?busy:v->allocated,i))run=0;else if(++run==count+gap){start=i+1-count-gap;break;}
+        /* The smallest suitable run leaves larger holes available for
+         * pending relocations. Never use a block still owned by the source. */
+        unsigned best=v->g.blocks+1u;start=0;
+        const uint8_t *map=busy?busy:v->allocated;
+        for(unsigned i=v->g.dir_blocks;i<v->g.blocks;){
+            if(bit(map,i)){i++;continue;}
+            unsigned first=i++;
+            while(i<v->g.blocks&&!bit(map,i))i++;
+            unsigned run=i-first;
+            if(run>=count+gap&&run<best){start=first;best=run;if(run==count+gap)break;}
         }
         if(!start)return IFS_FS_NO_SPACE;
     }
@@ -1496,8 +1503,13 @@ static int plan_file(void *volume,const char *path,uint32_t policy,void **out)
     }
     copy(busy,v->allocated,bitmap_bytes(&v->g));
     int rc=IFS_FS_OK;
-    for(unsigned n=0;n<v->count;n++){
-        const unsigned i=order[n];
+    /* Retry deferred long files immediately after a shorter move opens
+     * another hole. Each successful iteration retires exactly one file. */
+    unsigned next=0;
+    while(next<v->count){
+        const unsigned n=next++,i=order[n];
+        if(i==v->count)continue;
+        order[n]=v->count;
         File *f=&v->files[i];
         if(v->ds_owner==i+1u)continue; /* fixed-format metadata, never relocate */
         unsigned count=0,start=0,blocks=(f->size+v->g.block-1)/v->g.block;
@@ -1512,11 +1524,15 @@ static int plan_file(void *volume,const char *path,uint32_t policy,void **out)
         rc=authorize(v,f,0xc0u);if(rc)break;
         char pathbuf[17];canonical_path(f,pathbuf);void *one=NULL;
         rc=plan_one(v,pathbuf,policy,&one,busy);
+        if(rc==IFS_FS_NO_SPACE){order[n]=i;rc=IFS_FS_OK;continue;}
         if(rc)break;
+        next=0;
         Plan *file=one;v->plan=NULL;p->files[p->count++]=file;
         for(unsigned j=0;j<blocks;j++){unsigned b=file_block(v,f,j);if(b)mark(busy,b,0);}
         for(unsigned j=0;j<count+gap;j++)mark(busy,file->start+j,1);
     }
+    for(unsigned j=0;j<v->count&&!rc;j++)
+        if(order[j]!=v->count)rc=IFS_FS_NO_SPACE;
     if(order)v->host->release(v->host->context,order);
     v->host->release(v->host->context,busy);
     if(rc){free_volume_plan(v,p);return rc;}
