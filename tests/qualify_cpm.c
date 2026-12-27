@@ -21,7 +21,8 @@
 typedef struct {
     uint8_t *bytes;
     unsigned size,sector,reads,writes,events,fail,live,peak;
-    unsigned damage_after_flush;
+    unsigned damage_after_flush,barrier;
+    uint8_t *snapshot;
     const char *definition,*secret;
     unsigned logged;
     char diagnostic[128];
@@ -47,6 +48,7 @@ static int flush(void *ctx)
 {
     Medium *m=ctx;
     if(++m->events==m->fail)return -1;
+    if(m->barrier&&!--m->barrier)memcpy(m->snapshot,m->bytes,m->size);
     if(m->events==m->damage_after_flush)m->bytes[4608+15]^=1;
     return 0;
 }
@@ -431,6 +433,47 @@ static void directory_intelligence(void)
 /* A host that falsely reports a successful write/flush must not advance
  * the verified mounted index. Corrupt the newly published directory after
  * its barrier, then require the original payload and directory on repair. */
+/* Snapshot the second durable barrier of a move between native directory
+ * sectors. Restart with no plan or rollback memory. A single bad staged
+ * byte, or constant fill prohibits publication. */
+static void restart_extent_move(void)
+{
+    Medium m=media(SMALL,512,NULL);IfsFsHostRuntimeV2 h=runtime(&m,0);
+    OK(vol->format(&h,1,NULL,0));void *v=mount(&h);
+    const char *name="/00/RESUME.BIN";
+    uint8_t data[24576];pattern(data,sizeof(data),12);
+    OK(core->create(v,name,1));OK(core->write(v,name,0,data,16384));
+    for(unsigned i=1;i<=15;i++){
+        char pathbuf[24];snprintf(pathbuf,sizeof(pathbuf),"/00/B%u",i);
+        OK(core->create(v,pathbuf,1));
+        if(i==1)OK(core->write(v,pathbuf,0,data,2048));
+    }
+    OK(core->write(v,name,16384,data+16384,8192));
+    void *plan=NULL;uint64_t moved=0,fixed=0;
+    OK(defrag->plan(v,name,10,&plan));
+    uint8_t *checkpoint=malloc(SMALL);assert(checkpoint);m.snapshot=checkpoint;m.barrier=2;
+    OK(defrag->execute(v,plan,&moved));assert(moved==sizeof(data)&&!m.barrier);
+    OK(defrag->verify(v,plan));defrag->release_plan(v,plan);OK(core->unmount(v));
+    m.snapshot=NULL;memcpy(m.bytes,checkpoint,SMALL);
+    unsigned head=m.bytes[4608+16],tail=m.bytes[4608+512+16];
+    assert(tail!=head+16&&head>1&&head+24<=175);
+    unsigned dest=4608+(head+16)*1024;
+    assert(!memcmp(m.bytes+dest,data+16384,8192));
+    m.bytes[dest]^=0x55;v=mount(&h);unsigned writes=m.writes;
+    OK(defrag->recover(v,0,&fixed));assert(!fixed&&m.writes==writes);
+    payload(v,name,data,sizeof(data));OK(core->unmount(v));
+    memcpy(m.bytes,checkpoint,SMALL);
+    memset(m.bytes+dest,0,8192);memset(m.bytes+4608+tail*1024,0,8192);
+    v=mount(&h);OK(defrag->recover(v,0,&fixed));assert(!fixed&&m.writes==writes);
+    OK(core->unmount(v));memcpy(m.bytes,checkpoint,SMALL);
+    v=mount(&h);OK(vol->repair(v,0,&fixed));assert(!fixed&&m.writes==writes);
+    OK(defrag->recover(v,0,&fixed));assert(fixed==1&&m.writes==writes+1);
+    assert(m.bytes[4608+512+16]==head+16);
+    OK(defrag->recover(v,0,&fixed));assert(!fixed&&m.writes==writes+1);
+    OK(core->unmount(v));v=mount(&h);payload(v,name,data,sizeof(data));integrity(v);
+    close_media(&m,v);free(checkpoint);
+    puts("PASS: native CP/M split extent recovery, staged byte and fill refusal, idempotence");
+}
 static void publication_verification(void)
 {
     Medium m=media(SMALL,512,NULL);IfsFsHostRuntimeV2 h=runtime(&m,0);
@@ -506,7 +549,7 @@ int main(int argc,char **argv)
         for(unsigned i=0;i<8;i++)assert(!pthread_join(threads[i],NULL));
         puts("PASS: eight concurrent independent mounts, 16000 operations");
     }else{
-        assert(argc==2);reader();if(hosted){model_run(1000,1234567,512);model_run(1000,0x221193u,4096);original_cpm22_records();dates_and_credentials();sparse_and_capacity();faults();full_disk();geometry_resources();locality_and_diagnostics();directory_intelligence();publication_verification();}
+        assert(argc==2);reader();if(hosted){model_run(1000,1234567,512);model_run(1000,0x221193u,4096);original_cpm22_records();dates_and_credentials();sparse_and_capacity();restart_extent_move();faults();full_disk();geometry_resources();locality_and_diagnostics();directory_intelligence();publication_verification();}
         puts("PASS: independent native CP/M qualification");
     }
     assert(!dlclose(lib));return 0;
