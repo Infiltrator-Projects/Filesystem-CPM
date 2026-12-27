@@ -1420,6 +1420,92 @@ static int plan_one(void *volume,const char *path,uint32_t policy,void **out,con
     }
     v->plan=p;*out=p;return IFS_FS_OK;
 }
+/* CP/M has no native journal. On linear PCW media update two dense
+ * directory extents in their own native sector order. The first record
+ * remains readable together with the old continuation if power is lost.
+ * No temporary directory entry, reserved byte or hidden block is used. */
+static int two_sectors(Volume *v,File *f,unsigned blocks)
+{
+    const unsigned group=v->g.pointers;
+    if((v->g.variant!=1&&v->g.variant!=2)||!v->g.linear||v->ds_owner||
+       v->g.sector!=512||v->host->logical_sector_bytes>v->g.sector||
+       v->g.block>2048||blocks<=group||blocks>2*group||f->password_slot||
+       protected_file(v,f))return 0;
+    unsigned first=slot_for(v,f,0),last=slot_for(v,f,1);
+    if(!first||!last||(first-1)/16==(last-1)/16)return 0;
+    for(unsigned i=0;i<blocks;i++)if(!file_block(v,f,i))return 0;
+    return 1;
+}
+static int publish_extent(Volume *v,File *f,const uint8_t *dir)
+{
+    unsigned at=(slot_for(v,f,0)-1u)*32u;
+    uint8_t first[8192];
+    if(dir_bytes(&v->g)>sizeof(first))return IFS_FS_UNSUPPORTED;
+    copy(first,v->dir,dir_bytes(&v->g));copy(first+at,dir+at,32);
+    return publish(v,first);
+}
+/* A completed head points at the start of the new run. Only resume
+ * when the complete continuation, including padding, has already been
+ * copied beside it. Reject constant-fill evidence and ambiguous matches.
+ * This operation is explicit DEFRAG.RECOVER only, never mount or repair. */
+static int staged_continuation(Volume *v,File *f,unsigned blocks,int *match)
+{
+    *match=0;
+    unsigned start=file_block(v,f,0),group=v->g.pointers;
+    if(start<v->g.dir_blocks||start>=v->g.blocks||blocks>v->g.blocks-start)
+        return IFS_FS_OK;
+    for(unsigned i=0;i<group;i++)if(file_block(v,f,i)!=start+i)return IFS_FS_OK;
+    if(!growth_free(v,v->allocated,start+group,blocks-group))return IFS_FS_OK;
+    uint8_t original[2048],staged[2048];
+    unsigned varied=0;
+    for(unsigned i=group;i<blocks;i++){
+        unsigned n=f->size-i*v->g.block;if(n>v->g.block)n=v->g.block;
+        unsigned old=file_block(v,f,i);
+        zero(original,v->g.block);
+        int rc=data_read(v,(uint64_t)old*v->g.block,original,n);if(rc)return rc;
+        rc=data_read(v,(uint64_t)(start+i)*v->g.block,staged,v->g.block);if(rc)return rc;
+        if(!equal(original,staged,v->g.block))return IFS_FS_OK;
+        for(unsigned j=1;j<n;j++)if(original[0]!=original[j]){varied=1;break;}
+    }
+    *match=(int)varied;return IFS_FS_OK;
+}
+static int resume_relocation(void *volume,uint32_t flags,uint64_t *repaired)
+{
+    Volume *v=volume;
+    if(!v||!repaired||flags)return IFS_FS_INVALID;
+    *repaired=0;
+    if(v->host->capabilities&IFS_FS_HOST_READ_ONLY)return IFS_FS_ACCESS;
+    if(v->stale)return recover_volume(volume,flags,repaired);
+    if(v->plan)return IFS_FS_BUSY;
+    Volume *fresh=NULL;int rc=load(v->host,&fresh);if(rc)return rc;
+    int same_dir=dir_bytes(&fresh->g)==dir_bytes(&v->g)&&
+        fresh->g.block==v->g.block&&fresh->g.base==v->g.base&&
+        fresh->g.variant==v->g.variant&&equal(v->dir,fresh->dir,dir_bytes(&v->g));
+    v->host->release(v->host->context,fresh);
+    if(!same_dir)return IFS_FS_BUSY;
+    File *candidate=NULL;
+    for(unsigned i=0;i<v->count;i++){
+        File *f=v->files+i;
+        unsigned blocks=(f->size+v->g.block-1)/v->g.block;
+        if(!two_sectors(v,f,blocks))continue;
+        int match=0;rc=staged_continuation(v,f,blocks,&match);if(rc)return rc;
+        if(!match)continue;
+        if(candidate)return IFS_FS_BUSY;
+        candidate=f;
+    }
+    if(!candidate)return IFS_FS_OK;
+    rc=authorize(v,candidate,0xc0u);if(rc)return rc;
+    unsigned start=file_block(v,candidate,0);
+    unsigned blocks=(candidate->size+v->g.block-1)/v->g.block;
+    unsigned slot=slot_for(v,candidate,1);
+    if(!slot||dir_bytes(&v->g)>8192u)return IFS_FS_CORRUPT;
+    uint8_t dir[8192];copy(dir,v->dir,dir_bytes(&v->g));
+    for(unsigned i=v->g.pointers;i<blocks;i++)
+        set_pointer(v,dir+(slot-1)*32,i-v->g.pointers,start+i);
+    rc=publish(v,dir);
+    if(!rc)*repaired=1;
+    return rc;
+}
 static int execute_one(void *volume,void *plan,uint64_t *moved)
 {
     if(!moved)return IFS_FS_INVALID;
@@ -1447,6 +1533,14 @@ static int execute_one(void *volume,void *plan,uint64_t *moved)
     }
     if(rank!=p->allocated)return IFS_FS_CORRUPT;
     if(v->host->flush(v->host->context))return IFS_FS_IO_ERROR;
+    /* Verify all staged bytes before any directory pointer changes. */
+    uint8_t check[MAX_BLOCK];
+    for(unsigned j=0;j<rank;j++){
+        rc=data_read(v,(uint64_t)(p->start+j)*v->g.block,check,v->g.block);
+        if(rc)return rc;
+        if(!equal(check,data+(size_t)j*v->g.block,v->g.block))return IFS_FS_CORRUPT;
+    }
+    if(two_sectors(v,f,p->blocks)){rc=publish_extent(v,f,dir);if(rc)return rc;}
     rc=publish(v,dir);
     if(!rc){p->generation=v->generation;p->done=1;*moved=total;}
     return rc;
@@ -1598,7 +1692,7 @@ static const IfsFsDefragOpsV2 defrag_ops={
 #endif
  },.map=map_file
 #ifndef IFS_FREESTANDING
- ,.plan=plan_file,.execute=execute_plan,.verify=verify_plan,.recover=recover_volume,.release_plan=release_plan
+ ,.plan=plan_file,.execute=execute_plan,.verify=verify_plan,.recover=resume_relocation,.release_plan=release_plan
 #endif
 };
 /* CP/M Plus disk label is an 11-character padded native directory
