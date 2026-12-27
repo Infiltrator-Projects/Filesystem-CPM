@@ -526,7 +526,8 @@ static int mount_volume(const IfsFsHostRuntimeV2 *h,void **out,IfsFsVolumeInfoV2
 {
     if(!out||!info||info->structure_bytes<sizeof(*info)||!ifs_fs_host_v2_valid(h))return IFS_FS_INVALID;
     *out=NULL;
-    if(!(h->capabilities&IFS_FS_HOST_EXCLUSIVE))return IFS_FS_ACCESS;
+    /* Each read-only mount owns its own directory snapshot. The host
+     * validator requires exclusive durable access for every writer. */
 #ifdef IFS_FREESTANDING
     if(!(h->capabilities&IFS_FS_HOST_READ_ONLY))return IFS_FS_ACCESS;
 #endif
@@ -1347,7 +1348,7 @@ static int map_file(void *volume,const char *path,uint64_t first,IfsFsExtentV2 *
 typedef struct {
     unsigned kind;
     uint64_t generation;
-    unsigned blocks,allocated,start,done;
+    unsigned blocks,allocated,start,done,gap;
     uint32_t size;
     char path[17];
     /* One byte per logical block records holes. The proof contains only
@@ -1367,10 +1368,16 @@ static int allocation_order(Volume *v,File *f,unsigned blocks,unsigned *start,un
     }
     return fragmented;
 }
+static int growth_free(const Volume *v,const uint8_t *map,unsigned at,unsigned gap)
+{
+    if(at>v->g.blocks || gap>v->g.blocks-at)return 0;
+    for(unsigned i=0;i<gap;i++)if(bit(map,at+i))return 0;
+    return 1;
+}
 static int plan_one(void *volume,const char *path,uint32_t policy,void **out,const uint8_t *busy)
 {
     if(!out)return IFS_FS_INVALID;
-    *out=NULL;Volume *v=volume;if(!v||policy)return IFS_FS_INVALID;
+    *out=NULL;Volume *v=volume;if(!v||(policy!=0&&policy!=10))return IFS_FS_INVALID;
     if(v->plan)return IFS_FS_BUSY;
     unsigned u;File *f;int rc=resolve(v,path,&u,&f);if(rc)return rc;
     if(!f)return IFS_FS_INVALID;
@@ -1378,10 +1385,12 @@ static int plan_one(void *volume,const char *path,uint32_t policy,void **out,con
     rc=authorize(v,f,0x80u);if(rc)return rc;
     unsigned blocks=(f->size+v->g.block-1)/v->g.block,start=0,count=0;
     int fragmented=allocation_order(v,f,blocks,&start,&count);
+    const unsigned gap=policy?(count+9u)/10u:0;
+    if(gap&&!growth_free(v,busy?busy:v->allocated,start+count,gap))fragmented=1;
     if(fragmented){
         unsigned run=0;start=0;
         for(unsigned i=v->g.dir_blocks;i<v->g.blocks;i++){
-            if(bit(busy?busy:v->allocated,i))run=0;else if(++run==count){start=i+1-count;break;}
+            if(bit(busy?busy:v->allocated,i))run=0;else if(++run==count+gap){start=i+1-count-gap;break;}
         }
         if(!start)return IFS_FS_NO_SPACE;
     }
@@ -1389,7 +1398,7 @@ static int plan_one(void *volume,const char *path,uint32_t policy,void **out,con
     Plan *p=v->host->allocate(v->host->context,sizeof(*p)+blocks+proof);
     if(!p)return IFS_FS_NO_MEMORY;
     zero(p,sizeof(*p));p->size=f->size;p->blocks=blocks;p->allocated=count;
-    p->generation=v->generation;p->start=start;p->done=!fragmented;
+    p->generation=v->generation;p->start=start;p->done=!fragmented;p->gap=gap;
     unsigned n=0;while(path[n]&&n<sizeof(p->path)-1){p->path[n]=path[n];n++;}
     if(path[n]){v->host->release(v->host->context,p);return IFS_FS_INVALID;}
     uint8_t *data=p->payload+blocks;unsigned rank=0;
@@ -1453,6 +1462,7 @@ static int verify_one(void *volume,void *plan)
         if(!equal(data,p->payload+p->blocks+(size_t)rank*v->g.block,n))return IFS_FS_CORRUPT;
         rank++;
     }
+    if(!growth_free(v,v->allocated,p->start+p->allocated,p->gap))return IFS_FS_CORRUPT;
     return rank==p->allocated?IFS_FS_OK:IFS_FS_CORRUPT;
 }
 /* A volume plan is an immutable sequence of independently verified
@@ -1467,7 +1477,7 @@ static void free_volume_plan(Volume *v,VolumePlan *p)
 static int plan_file(void *volume,const char *path,uint32_t policy,void **out)
 {
     if(!out)return IFS_FS_INVALID;
-    *out=NULL;Volume *v=volume;if(!v||!path||policy)return IFS_FS_INVALID;
+    *out=NULL;Volume *v=volume;if(!v||!path||(policy!=0&&policy!=10))return IFS_FS_INVALID;
     if(v->plan)return IFS_FS_BUSY;
     if(!same(path,"/"))return plan_one(v,path,policy,out,NULL);
     if(v->stale)return IFS_FS_BUSY;
@@ -1481,15 +1491,21 @@ static int plan_file(void *volume,const char *path,uint32_t policy,void **out)
         File *f=&v->files[i];
         if(v->ds_owner==i+1u)continue; /* fixed-format metadata, never relocate */
         unsigned count=0,start=0,blocks=(f->size+v->g.block-1)/v->g.block;
-        if(!allocation_order(v,f,blocks,&start,&count))continue;
+        int fragmented=allocation_order(v,f,blocks,&start,&count);
+        unsigned gap=policy?(count+9u)/10u:0;
+        if(!count)continue;
+        if(!fragmented&&growth_free(v,busy,start+count,gap)){
+            for(unsigned j=0;j<gap;j++)mark(busy,start+count+j,1);
+            continue;
+        }
         if(protected_file(v,f)){rc=IFS_FS_ACCESS;break;}
         rc=authorize(v,f,0xc0u);if(rc)break;
         char pathbuf[17];canonical_path(f,pathbuf);void *one=NULL;
-        rc=plan_one(v,pathbuf,0,&one,busy);
+        rc=plan_one(v,pathbuf,policy,&one,busy);
         if(rc)break;
         Plan *file=one;v->plan=NULL;p->files[p->count++]=file;
         for(unsigned j=0;j<blocks;j++){unsigned b=file_block(v,f,j);if(b)mark(busy,b,0);}
-        for(unsigned j=0;j<count;j++)mark(busy,file->start+j,1);
+        for(unsigned j=0;j<count+gap;j++)mark(busy,file->start+j,1);
     }
     v->host->release(v->host->context,busy);
     if(rc){free_volume_plan(v,p);return rc;}

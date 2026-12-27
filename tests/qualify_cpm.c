@@ -185,6 +185,10 @@ static void reader(void)
     assert(core->directory_entry(v,"/05",1,&entry)==IFS_FS_END);
     if(hosted)assert(core->create(v,"/00/NO.BIN",1)==IFS_FS_ACCESS);
     assert(!m.writes);OK(core->unmount(v));
+    h.capabilities=IFS_FS_HOST_READ_ONLY;
+    v=mount(&h);payload(v,"/05/extern.bin",(const uint8_t*)"NATIVE!",7);
+    if(hosted)assert(core->create(v,"/00/NO.BIN",1)==IFS_FS_ACCESS);
+    OK(core->unmount(v));assert(!m.writes);
     /* Duplicate allocation, impossible record count and invalid geometry. */
     uint8_t *d=m.bytes+4608;memcpy(d+32,d,32);d[33]='X';
     assert(core->probe(&h,&variant)!=0&&!m.live);memset(d+32,0xe5,32);
