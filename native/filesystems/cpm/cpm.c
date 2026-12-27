@@ -1485,9 +1485,19 @@ static int plan_file(void *volume,const char *path,uint32_t policy,void **out)
     uint8_t *busy=v->host->allocate(v->host->context,bitmap_bytes(&v->g));
     if(!p||!busy){if(p)v->host->release(v->host->context,p);if(busy)v->host->release(v->host->context,busy);return IFS_FS_NO_MEMORY;}
     zero(p,sizeof(*p));p->kind=1;p->generation=v->generation;
+    /* Reserve long extents before shorter files can split the last
+     * suitable free run. Stable order also makes replanning repeatable. */
+    unsigned *order=v->count?v->host->allocate(v->host->context,v->count*sizeof(*order)):NULL;
+    if(v->count&&!order){v->host->release(v->host->context,busy);free_volume_plan(v,p);return IFS_FS_NO_MEMORY;}
+    for(unsigned i=0;i<v->count;i++){
+        unsigned j=i;
+        while(j&&v->files[order[j-1]].size<v->files[i].size){order[j]=order[j-1];j--;}
+        order[j]=i;
+    }
     copy(busy,v->allocated,bitmap_bytes(&v->g));
     int rc=IFS_FS_OK;
-    for(unsigned i=0;i<v->count;i++){
+    for(unsigned n=0;n<v->count;n++){
+        const unsigned i=order[n];
         File *f=&v->files[i];
         if(v->ds_owner==i+1u)continue; /* fixed-format metadata, never relocate */
         unsigned count=0,start=0,blocks=(f->size+v->g.block-1)/v->g.block;
@@ -1507,6 +1517,7 @@ static int plan_file(void *volume,const char *path,uint32_t policy,void **out)
         for(unsigned j=0;j<blocks;j++){unsigned b=file_block(v,f,j);if(b)mark(busy,b,0);}
         for(unsigned j=0;j<count+gap;j++)mark(busy,file->start+j,1);
     }
+    if(order)v->host->release(v->host->context,order);
     v->host->release(v->host->context,busy);
     if(rc){free_volume_plan(v,p);return rc;}
     v->plan=p;*out=p;return IFS_FS_OK;
