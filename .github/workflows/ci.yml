@@ -14,7 +14,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: Infiltrator-Projects/Libraries
-          ref: b3d162e023c66893115e55f36827dea578cb3a7a
+          ref: 659a5b9de8cae0d4a257f2e507d7e3cef058fd07
           path: Libraries
           persist-credentials: false
       - name: Native Common V2 hosted and import-free tests
@@ -75,7 +75,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: Infiltrator-Projects/Libraries
-          ref: b3d162e023c66893115e55f36827dea578cb3a7a
+          ref: 659a5b9de8cae0d4a257f2e507d7e3cef058fd07
           path: Libraries
           persist-credentials: false
       - name: Build, test and publish the exact native provider
@@ -128,7 +128,7 @@ jobs:
           test ! -e "$package_root/$so"
           test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$GITHUB_SHA"
           if gh release view "v$version" >/dev/null 2>&1; then
-            prior=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v$version" --jq .object.sha)
+            prior=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v$version" --template '{{.object.sha}}')
             if [ "$prior" = "$GITHUB_SHA" ]; then exit 0; fi
             test "$version" = 1.0.0 && test "$prior" = "7672ec657286e02cd33f919607afa3dca2871934"
             gh release delete "v$version" --yes
