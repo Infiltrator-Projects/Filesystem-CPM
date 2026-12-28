@@ -5,6 +5,7 @@
  * No guessed raw CP/M geometry, OS filesystem, library or process proxy.
  */
 #include <infiltratr/filesystem_module_v2.h>
+#include <infiltratr/filesystem_format_choices_v2.h>
 #define MAX_BLOCK 16384u
 #define MAX_BLOCKS 65535u
 #define MAX_SLOTS 8192u
@@ -1680,9 +1681,40 @@ static int default_profile(IfsFsFormatProfileV2 *p)
         .recommended_bytes=184320,.maximum_bytes=184320};
     return IFS_FS_OK;
 }
-static const IfsFsFormatProfileOpsV2 format_profile={
- .header={2,sizeof(IfsFsFormatProfileOpsV2),IFS_FS_GROUP_FORMAT_PROFILE,0,IFS_FS_FORMAT_PROFILE_DEFAULT},
- .get_default=default_profile
+static int format_choice(uint32_t index,IfsFsFormatChoiceV2 *out)
+{
+    static const char names[][80]={
+        "PCW180",
+        "PCW720",
+        "PCW180 with CP/M Plus timestamps",
+        "PCW720 with CP/M Plus timestamps"
+    };
+    if(!out||out->structure_bytes<sizeof(*out))return IFS_FS_INVALID;
+    if(index>=sizeof(names)/sizeof(names[0]))return IFS_FS_END;
+    *out=(IfsFsFormatChoiceV2){.structure_bytes=sizeof(*out),
+                               .profile={.structure_bytes=sizeof(out->profile)}};
+    IfsFsFormatProfileV2 *p=&out->profile;
+    int rc=default_profile(p);
+    if(rc)return rc;
+    /* Diskdef-dependent formats need their caller's geometry. These
+     * four self-describing formats can be offered without host options. */
+    p->probe_variant=1u+(index&1u);
+    p->format_variant=p->probe_variant+(index>=2u?4u:0u);
+    if(index&1u){
+        p->exact_block_bytes=2048;
+        p->minimum_bytes=p->maximum_bytes=p->recommended_bytes=737280;
+    }
+    out->alternate_probe_variant=p->probe_variant;
+    copy(out->name,names[index],sizeof(out->name));
+    return IFS_FS_OK;
+}
+static const IfsFsFormatChoicesOpsV2 format_profile={
+    .base={
+        .header={IFS_FS_GROUP_ABI_V2,sizeof(IfsFsFormatChoicesOpsV2),
+                 IFS_FS_GROUP_FORMAT_PROFILE,0,IFS_FS_FORMAT_PROFILE_DEFAULT},
+        .get_default=default_profile
+    },
+    .get_choice=format_choice
 };
 #endif
 static const IfsFsDefragOpsV2 defrag_ops={
@@ -1875,7 +1907,7 @@ static const IfsFsGroupHeaderV2 *group(uint32_t id,uint32_t min,uint32_t max)
     if(id==IFS_FS_GROUP_ALLOCATION)return &allocation_ops.header;
     if(id==IFS_FS_GROUP_DEFRAG)return &defrag_ops.header;
 #ifndef IFS_FREESTANDING
-    if(id==IFS_FS_GROUP_FORMAT_PROFILE)return &format_profile.header;
+    if(id==IFS_FS_GROUP_FORMAT_PROFILE)return &format_profile.base.header;
 #endif
     return id==IFS_FS_GROUP_VOLUME?&volume_ops.header:NULL;
 }

@@ -148,10 +148,7 @@ jobs:
           test ! -e "$package_root/$so"
           test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$GITHUB_SHA"
           if gh release view "v$version" >/dev/null 2>&1; then
-            prior=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v$version" --template '{{.object.sha}}')
-            if [ "$prior" = "$GITHUB_SHA" ]; then exit 0; fi
-            test "$version" = 1.0.0 && test "$prior" = "7672ec657286e02cd33f919607afa3dca2871934"
-            gh release delete "v$version" --yes
-            git push --force-with-lease="refs/tags/v$version:$prior" origin ":refs/tags/v$version"
+            test "$(gh release view "v$version" --json targetCommitish --template '{{.targetCommitish}}')" = "$GITHUB_SHA"
+            exit 0
           fi
-          gh release create "v$version" --latest --target "$GITHUB_SHA" --title "CPM v$version" --notes "Stable native Common V2 CP/M provider; independently rewritten qualification, geometry-sized tables, bitmapped allocation, near-block placement, hashed directory and extent indices, verified changed-sector publication, incremental accounting and precise diagnostics. Five native OS conventions, 200,000 seeded operations, eight concurrent volumes, sparse defrag and mounted-session rollback qualified. Explicit CP/M relocation recovery can finish verified two-record moves on linear PCW media. Original hardware, actual UEFI and torn-sector recovery remain unqualified." "dist/$deb" "$run"
+          gh release create "v$version" --latest --target "$GITHUB_SHA" --title "CPM v$version" --notes "PCW180 and PCW720 formatter choices with optional CP/M Plus timestamps. Stable native Common V2 CP/M provider, independently rewritten qualification, geometry-sized tables, bitmapped allocation, near-block placement, hashed directory and extent indices, verified changed-sector publication, incremental accounting and precise diagnostics. Five native OS conventions, 200,000 seeded operations, eight concurrent volumes, sparse defrag and mounted-session rollback qualified. Explicit CP/M relocation recovery can finish verified two-record moves on linear PCW media. Original hardware, actual UEFI and torn-sector recovery remain unqualified." "dist/$deb" "$run"

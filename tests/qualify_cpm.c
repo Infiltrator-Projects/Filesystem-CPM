@@ -5,6 +5,7 @@
  */
 #define _POSIX_C_SOURCE 200809L
 #include <infiltratr/filesystem_module_v2.h>
+#include <infiltratr/filesystem_format_choices_v2.h>
 #include <assert.h>
 #include <dlfcn.h>
 #include <pthread.h>
@@ -537,6 +538,38 @@ static void exchange(int argc,char **argv)
 }
 typedef struct {unsigned steps,sector;uint32_t seed;} Worker;
 static void *worker(void *p){Worker *w=p;model_run(w->steps,w->seed,w->sector);return NULL;}
+static void check_choices(const IfsFsModuleApiV2 *api)
+{
+    const IfsFsFormatChoicesOpsV2 *ops=ifs_fs_format_choices_v2(api);
+    assert(ops);
+    IfsFsFormatChoiceV2 choice={0};
+    assert(ops->get_choice(0,NULL)==IFS_FS_INVALID);
+    assert(ops->get_choice(0,&choice)==IFS_FS_INVALID);
+    choice.structure_bytes=sizeof choice;
+    const unsigned ids[]={1,2,5,6};
+    for(unsigned i=0;i<4;i++){
+        OK(ops->get_choice(i,&choice));
+        const IfsFsFormatProfileV2 *p=&choice.profile;
+        const unsigned size=(i%2)?LARGE:SMALL,base=(i%2)?9216:4608;
+        assert(ifs_fs_format_choice_v2_valid(&choice)&&p->format_variant==ids[i]);
+        assert(p->probe_variant==i%2+1&&p->probe_variant==choice.alternate_probe_variant);
+        assert(p->minimum_bytes==size&&p->maximum_bytes==size&&p->recommended_bytes==size);
+        assert(p->exact_block_bytes==((i%2)?2048u:1024u));
+        for(unsigned sector=512;sector<=4096;sector*=8){
+            Medium m=media(size,sector,NULL);
+            IfsFsHostRuntimeV2 h=runtime(&m,0);
+            OK(vol->format(&h,p->format_variant,"QA",0));
+            assert(m.bytes[base]==0x20&&m.bytes[base+12]==(i>=2?17:1));
+            assert(m.bytes[base+3*32]==(i>=2?0x21:0xe5));
+            uint32_t id=0;OK(core->probe(&h,&id));assert(id==p->probe_variant);
+            void *v=mount(&h);OK(core->create(v,"/03/TEST.BIN",IFS_FS_ENTRY_FILE));
+            OK(core->write(v,"/03/TEST.BIN",0,"PCW",3));
+            close_media(&m,v);
+        }
+    }
+    assert(ops->get_choice(4,&choice)==IFS_FS_END);
+    assert(ops->get_choice(UINT32_MAX,&choice)==IFS_FS_END);
+}
 int main(int argc,char **argv)
 {
     setvbuf(stdout,NULL,_IONBF,0);assert(argc>=2);
@@ -561,7 +594,7 @@ int main(int argc,char **argv)
         for(unsigned i=0;i<8;i++)assert(!pthread_join(threads[i],NULL));
         puts("PASS: eight concurrent independent mounts, 16000 operations");
     }else{
-        assert(argc==2);reader();if(hosted){model_run(1000,1234567,512);model_run(1000,0x221193u,4096);original_cpm22_records();dates_and_credentials();sparse_and_capacity();restart_extent_move();faults();full_disk();geometry_resources();locality_and_diagnostics();directory_intelligence();publication_verification();}
+        assert(argc==2);reader();if(hosted){check_choices(api);model_run(1000,1234567,512);model_run(1000,0x221193u,4096);original_cpm22_records();dates_and_credentials();sparse_and_capacity();restart_extent_move();faults();full_disk();geometry_resources();locality_and_diagnostics();directory_intelligence();publication_verification();}
         puts("PASS: independent native CP/M qualification");
     }
     assert(!dlclose(lib));return 0;

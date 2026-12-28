@@ -44,3 +44,11 @@ Qualification boundary: original physical CP/M hardware, actual UEFI execution, 
 On linear PCW180 and PCW720 images, the driver verifies the entire staged payload before publishing any allocation pointer. A dense two-record move spanning distinct native directory sectors can commit its first record separately. At either boundary all live pointers still refer to readable data.
 
 Only explicit `DEFRAG.RECOVER` can complete a displaced second extent. It requires a contiguous first extent, a unique candidate and an unowned continuation matching the complete current tail with zero-padded slack. CP/M records carry no transaction identifier. A stale identical staged copy can be indistinguishable from interrupted work. Recovery therefore leaves uniform fill, protected or sparse files, DateStamper volumes and ambiguous candidates untouched. Mount and ordinary repair never search for staged moves. General journal replay, torn directory sectors and original hardware qualification remain outside this test scope.
+
+## Common V2 formatter choices
+
+The default is PCW180. Indices 0 through 3 select PCW180, PCW720 and the
+same pair with CP/M Plus timestamp records. The format selectors are 1,
+2, 5 and 6. The probe identifies the disk geometry as 1 or 2. The timestamp
+records are directory metadata. Formats requiring a caller-supplied
+disk definition remain explicit options.
