@@ -28,12 +28,14 @@ jobs:
             [[ "$status" == 'install ok installed' ]] || { echo "::error::Missing native prerequisite $p"; exit 1; }
           done
           cmp docs/CPM.pdf preview/Filesystem-CPM.pdf
-          pdfinfo docs/CPM.pdf | grep -E '^Pages:[[:space:]]+15$'
+          pdfinfo docs/CPM.pdf | grep -E '^Pages:[[:space:]]+39$'
           pdftotext docs/CPM.pdf build/manual.txt
           grep -F "Version $(cat VERSION)" build/manual.txt
+          pdfdetach -save 1 -o build/workshop.zip docs/CPM.pdf
+          echo "9d3f42f4f457460c8483617bf153455828b0e32304ecff7982a78bdb3de1ee56  build/workshop.zip" | sha256sum -c -
           grep -F '46226684257' build/manual.txt
-          pdftoppm -f 15 -l 15 -r 100 -png docs/CPM.pdf build/manual
-          test -s build/manual-15.png
+          pdftoppm -f 39 -l 39 -r 100 -png docs/CPM.pdf build/manual
+          test -s build/manual-39.png
       - name: Independent five-convention media exchange
         run: |
           set -euo pipefail
