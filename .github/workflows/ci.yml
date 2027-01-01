@@ -121,8 +121,8 @@ jobs:
           chmod +x "$run"
           "$run" --profile aggressive --system-package-mode --build-only --output "$work/native"
           deb="filesystem-cpm_${version}_amd64.deb"
-          pdf="System/Resources/Documentation/Filesystem-CPM.pdf"
-          so="System/Filesystems/CPM.so"
+          pdf="System/Resources/Manuals/Filesystems/CPM.pdf"
+          so="System/Libraries/Filesystems/CPM.so"
           for package in "dist/$deb" "$work/native/$deb"; do
             test "$(dpkg-deb -f "$package" Package)" = 'filesystem-cpm'
             test "$(dpkg-deb -f "$package" Version)" = "$version"
