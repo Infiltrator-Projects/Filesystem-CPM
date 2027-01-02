@@ -1879,16 +1879,34 @@ static const IfsFsMetadataOpsV2 metadata_ops={
 static const IfsFsAllocationOpsV2 allocation_ops={
  .header={2,sizeof(IfsFsAllocationOpsV2),IFS_FS_GROUP_ALLOCATION,0,IFS_FS_ALLOCATION_MAP},.map=allocation
 };
-static const IfsFsCoreOpsV2 core={
- .header={2,sizeof(IfsFsCoreOpsV2),IFS_FS_GROUP_CORE,0,IFS_FS_CORE_PROBE|IFS_FS_CORE_MOUNT|IFS_FS_CORE_STAT|IFS_FS_CORE_LIST|IFS_FS_CORE_READ
+#include "filesystem_identity_v2.h"
+
+/* Only self-describing PCW or JCE media can be identified without an explicit
+ * disk definition. */
+static int identify_format_v2(const IfsFsHostRuntimeV2 *h)
+{
+    uint8_t b[132];
+    int rc = ifs_id_read(h, 0u, b, sizeof b);
+    if (rc) return rc;
+    return ifs_id_bytes(b, "\000\000\050\011\002\001\003\002", 8) ||
+           ifs_id_bytes(b, "\003\001\120\011\002\002\004\004", 8) ||
+           ((b[0] == 0xe9 || b[0] == 0xeb) && ifs_id_bytes(b+43, "CP/M", 4) &&
+            ifs_id_bytes(b+51, "DSK", 3) && ifs_id_bytes(b+124, "CP/M", 4)) ? IFS_FS_OK : IFS_FS_NOT_FOUND;
+}
+
+static const IfsFsIdentityCoreV2 core={
+    {
+        .header={2,sizeof(IfsFsIdentityCoreV2),IFS_FS_GROUP_CORE,0,IFS_FS_CORE_PROBE|IFS_FS_CORE_MOUNT|IFS_FS_CORE_STAT|IFS_FS_CORE_LIST|IFS_FS_CORE_READ
 #ifndef IFS_FREESTANDING
- |IFS_FS_CORE_WRITE|IFS_FS_CORE_CREATE|IFS_FS_CORE_REMOVE|IFS_FS_CORE_RENAME|IFS_FS_CORE_TRUNCATE
+        |IFS_FS_CORE_WRITE|IFS_FS_CORE_CREATE|IFS_FS_CORE_REMOVE|IFS_FS_CORE_RENAME|IFS_FS_CORE_TRUNCATE
 #endif
- },
- .probe=probe,.mount=mount_volume,.unmount=unmount_volume,.stat=stat_path,.directory_entry=list_path,.read=read_path
+        },
+        .probe=probe,.mount=mount_volume,.unmount=unmount_volume,.stat=stat_path,.directory_entry=list_path,.read=read_path
 #ifndef IFS_FREESTANDING
- ,.write=write_file,.create=create,.remove=remove_file,.rename=rename_file,.truncate=truncate_file
+        ,.write=write_file,.create=create,.remove=remove_file,.rename=rename_file,.truncate=truncate_file
 #endif
+    },
+    IFS_FS_IDENTITY_TAG_V2, identify_format_v2
 };
 static const IfsFsVolumeOpsV2 volume_ops={
  .header={2,sizeof(IfsFsVolumeOpsV2),IFS_FS_GROUP_VOLUME,0,IFS_FS_VOLUME_QUERY|IFS_FS_VOLUME_CHECK|IFS_FS_VOLUME_SCRUB|IFS_FS_VOLUME_LABEL_GET
@@ -1903,7 +1921,7 @@ static const IfsFsVolumeOpsV2 volume_ops={
 static const IfsFsGroupHeaderV2 *group(uint32_t id,uint32_t min,uint32_t max)
 {
     if(min>2u||max<2u)return NULL;
-    if(id==IFS_FS_GROUP_CORE)return &core.header;
+    if(id==IFS_FS_GROUP_CORE)return &core.base.header;
     if(id==IFS_FS_GROUP_METADATA)return &metadata_ops.header;
     if(id==IFS_FS_GROUP_ALLOCATION)return &allocation_ops.header;
     if(id==IFS_FS_GROUP_DEFRAG)return &defrag_ops.header;
